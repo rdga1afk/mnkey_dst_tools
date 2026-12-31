@@ -226,3 +226,27 @@ TEST(WeatherFog, ChangeAndRegions) {
     const WeatherFog m = WeatherFogMix(f, wt, 2);
     EXPECT_FLOAT_EQ(m.amount, 0.25f); EXPECT_FLOAT_EQ(m.distance, 5000.f); EXPECT_FLOAT_EQ(m.colour.z, 0.85f);
 }
+
+// Rows of the exe's 0x1409dc350 and 0x1409e8de0 (tools/tests/data/exe_weather_fog.tsv)
+TEST(WeatherFog, DistanceAndBlendMatchExeEmulatorVectors) {
+    const auto rows = WxRows(MD_TOOLS_TEST_DATA "/exe_weather_fog.tsv");
+    int nd = 0, nl = 0;
+    for (const auto& f : rows) {
+        if (f[0] == "D") {
+            WeatherDef w; w.fog_on = true; w.fog_min = WxFl(f[1]); w.fog_max = WxFl(f[2]); w.fog_wind_min = WxFl(f[3]); w.fog_wind_max = WxFl(f[4]);
+            EXPECT_EQ(WxBits(WeatherFogOf(w, WxFl(f[5])).distance), WxBits(WxFl(f[6]))) << "distance row " << nd;
+            ++nd;
+        } else if (f[0] == "L") {
+            auto state = [&](int at) { return WeatherFog{ WxFl(f[at]), WxFl(f[at + 1]), { WxFl(f[at + 2]), WxFl(f[at + 3]), WxFl(f[at + 4]) } }; };
+            const WeatherFog r = WeatherFogLerp(state(1), state(6), WxFl(f[11])), e = state(12);
+            EXPECT_EQ(WxBits(r.amount), WxBits(e.amount)) << "blend row " << nl;
+            EXPECT_EQ(WxBits(r.distance), WxBits(e.distance)) << "blend row " << nl;
+            EXPECT_EQ(WxBits(r.colour.x), WxBits(e.colour.x)) << "blend row " << nl;
+            EXPECT_EQ(WxBits(r.colour.y), WxBits(e.colour.y)) << "blend row " << nl;
+            EXPECT_EQ(WxBits(r.colour.z), WxBits(e.colour.z)) << "blend row " << nl;
+            ++nl;
+        }
+    }
+    EXPECT_EQ(nd, 28);
+    EXPECT_EQ(nl, 20);
+}
