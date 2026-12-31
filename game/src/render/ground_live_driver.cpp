@@ -74,6 +74,15 @@ bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_
     if (!data_ok_ || !gpu_ok_) return false;
     const float cx = (abs_x - 14745.6f) * 10.f, cz = (abs_z - 14745.6f) * 10.f;
     const PatchBiomes pb = kbi_.Query(cx, cz, cx, cz);
+    if (!BuildOnePassGroup(dev, pb, g)) return false;
+    f = GroundLiveFrame{};
+    f.depth = clear_; f.packed = clear_; f.blend_map = blend_; f.overlay = overlay_ ? overlay_ : white_; f.colour = colour_ ? colour_ : white_; f.interior = clear_; f.white = white_; f.black = clear_; f.distant = distant_;
+    memcpy(f.cam_ws, cam, sizeof(f.cam_ws)); memcpy(f.cam_dir, cam_dir, sizeof(f.cam_dir));
+    f.far_clip = md::ViewDistanceUnits(); f.wetness = SkyClouds::OverrideWetness();
+    return true;
+}
+
+bool GroundLiveDriver::BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& pb, GroundLiveGroup& g) {
     g = GroundLiveGroup{};
     g.biome_count = 0;
     for (int b = 0; b < pb.count && b < 4; ++b) {
@@ -84,11 +93,12 @@ bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_
     }
     if (g.biome_count < 1) return false;
     g.blend_map = BlendFor(dev, pb);
-    f = GroundLiveFrame{};
-    f.depth = clear_; f.packed = clear_; f.blend_map = blend_; f.overlay = overlay_ ? overlay_ : white_; f.colour = colour_ ? colour_ : white_; f.interior = clear_; f.white = white_; f.black = clear_; f.distant = distant_;
-    memcpy(f.cam_ws, cam, sizeof(f.cam_ws)); memcpy(f.cam_dir, cam_dir, sizeof(f.cam_dir));
-    f.far_clip = md::ViewDistanceUnits(); f.wetness = SkyClouds::OverrideWetness();
     return true;
+}
+
+bool GroundLiveDriver::OnePassSlotGroup(SDL_GPUDevice* dev, int slot, GroundLiveGroup& g) {
+    if (slot < 1 || slot > n_slots_) return false;
+    return BuildOnePassGroup(dev, lists_[(size_t)slot_list_[slot]].pb, g);
 }
 
 bool GroundLiveDriver::InitData() {

@@ -51,7 +51,9 @@ struct State {
     double cpu_ms = 0.0;
     int frames = 0;
     // rung 10: the install's ground program
-    GpuPipeline install;
+    GpuPipeline install[4];   // by biome count - 1; install[0] also tells that the path is ready
+    md::GroundLiveGroup groups[32];
+    int group_count[32] = {}, group_slot[32] = {}, ngroups = 0, group_biomes_max = 0;
     md::GroundLiveFrame gf;
     md::GroundLiveGroup gg;
     md::GroundLiveLightParams gl;
@@ -220,9 +222,11 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
     for (float& x : dir) x /= len > 0.f ? len : 1.f;
     if (g.install_state == 0) {
         g.install_state = -1;
-        const char* spv = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg) ? d.Pass().OnePassShader(g.gg.biome_count, Rung() >= 11) : nullptr;
-        if (Rung() >= 11 && !md_onepass_install_light(g.gl)) { spv = nullptr; fprintf(stderr, "[onepass] ERROR install light inputs not ready\n"); }
-        if (spv) {
+        bool ok = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg);
+        if (ok && Rung() >= 11 && !md_onepass_install_light(g.gl)) { ok = false; fprintf(stderr, "[onepass] ERROR install light inputs not ready\n"); }
+        for (int n = 1; n <= 4 && ok; ++n) {   // one variant per biome count, compiled up front (no stall inside the measured window)
+            const char* spv = d.Pass().OnePassShader(n, Rung() >= 11);
+            if (!spv) { ok = false; break; }
             GpuPipeline::Desc t;
             t.layout.count = 0;
             t.raster.depth_test = true; t.raster.depth_write = true; t.raster.cull_back = false;
@@ -230,12 +234,32 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.vert_uniform_bufs = 1; t.vert_samplers = 5;
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
             t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
-            if (g.install.Create(t)) g.install_state = 1;
+            ok = g.install[n - 1].Create(t);
         }
+        if (ok) g.install_state = 1;
         fprintf(stderr, "[onepass] install ground program: %s, %d biomes, colour map %s\n", g.install_state == 1 ? "ready" : "ERROR FAILED", g.gg.biome_count, gsb[0].texture ? "yes" : "no");
     }
     if (g.install_state == 1) { memcpy(g.gf.cam_ws, cam, sizeof(g.gf.cam_ws)); memcpy(g.gf.cam_dir, dir, sizeof(g.gf.cam_dir)); }
     return g.install_state == 1;
+}
+
+// R10+: the nodes carry the biome-list slot of GroundLiveDriver::AssignSlots; they are ordered by slot (front to back kept inside one) and each run is one draw
+void GroupNodes(SDL_GPUDevice* dev, md::TerrainLodNode* nodes, int n, const float cam[3]) {
+    md::GroundLiveDriver& d = md::GroundLiveDriver::Get();
+    d.AssignSlots(nodes, n, cam);
+    std::stable_sort(nodes, nodes + n, [](const md::TerrainLodNode& a, const md::TerrainLodNode& b) { return a.list_slot < b.list_slot; });
+    g.ngroups = 0; g.group_biomes_max = 0;
+    for (int i = 0; i < n; ) {
+        const int slot = nodes[i].list_slot;
+        int j = i + 1;
+        while (j < n && nodes[j].list_slot == slot) ++j;
+        if (g.ngroups < 32) {
+            if (!d.OnePassSlotGroup(dev, slot, g.groups[g.ngroups])) g.groups[g.ngroups] = g.gg;   // no list (slot 0) or missing arrays: the camera's list
+            g.group_biomes_max = std::max(g.group_biomes_max, g.groups[g.ngroups].biome_count);
+            g.group_slot[g.ngroups] = slot; g.group_count[g.ngroups] = j - i; ++g.ngroups;
+        } else g.group_count[31] += j - i;
+        i = j;
+    }
 }
 
 void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const Vec3& eye, int count) {
@@ -245,13 +269,23 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
     sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, vp, eye.x, eye.y, eye.z);
     if (Rung() >= 10 && g.install_state == 1) {
         const LightSystem& ls = LightSystem::Get();
-        const float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
-        SDL_BindGPUGraphicsPipeline(rp, g.install.SDLPipeline());
-        if (Rung() >= 11 && md_onepass_install_light(g.gl)) {
-            const float isun[4] = { g.gl.sun_dir[0], g.gl.sun_dir[1], g.gl.sun_dir[2], 0.f }, iamb[4] = { g.gl.env_w, g.gl.ambient_w, g.gl.world_extent, 0.f };
-            md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, isun, g.gl.sun_colour, iamb, &g.gl);
-        } else md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, sun, col, amb, nullptr);
-        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
+        float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
+        const bool lit = Rung() >= 11 && md_onepass_install_light(g.gl);
+        if (lit) {
+            for (int i = 0; i < 3; ++i) sun[i] = g.gl.sun_dir[i];
+            for (int i = 0; i < 4; ++i) col[i] = g.gl.sun_colour[i];
+            amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent;
+        }
+        md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+        int first = 0;
+        for (int k = 0; k < g.ngroups; ++k) {
+            SDL_BindGPUGraphicsPipeline(rp, g.install[g.groups[k].biome_count - 1].SDLPipeline());
+            pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr);
+            // DrawBatchedLod binds the patch index buffer and draws from instance 0 (the first run); the later runs are the same draw with their first instance
+            if (k == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, g.group_count[0]);
+            else SDL_DrawGPUIndexedPrimitives(rp, sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3, (Uint32)g.group_count[k], 0, 0, (Uint32)first);
+            first += g.group_count[k];
+        }
         return;
     }
     SDL_BindGPUGraphicsPipeline(rp, g.terrain.SDLPipeline());
@@ -311,6 +345,8 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         static md::TerrainLodNode lod[md::TerrainLodTree::kMaxNodes];
         nodes = SelectNodes(lod, md::TerrainLodTree::kMaxNodes, (float)window_get_height(), rung >= 3);
         if (nodes > 0) {
+            static const bool one_group = getenv("MD_ONEPASS_ONEGROUP") != nullptr;   // comparison: every node with the camera's biome list
+            if (rung >= 10 && g.install_state == 1) { if (!one_group) GroupNodes(dev.SDLDevice(), lod, nodes, sr.granite_abs_cam_); else { g.ngroups = 1; g.groups[0] = g.gg; g.group_count[0] = nodes; g.group_biomes_max = g.gg.biome_count; } }
             SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
             sr.terrain_quadtree_renderer_.UploadLodNodes(dev.SDLDevice(), cp, lod, nodes, sr.granite_abs_cam_[0], sr.granite_abs_cam_[2]);
             SDL_EndGPUCopyPass(cp);
@@ -375,7 +411,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - wait_ms;
     if (++g.frames % 100 == 0) {
         const TownBuildings::Stats& ts = TownBuildings::Get().stats();
-        fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles);
+        fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld ground groups %d biomes max %d\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles, g.ngroups, g.group_biomes_max);
         g.cpu_ms = 0.0;
     }
 
