@@ -35,4 +35,13 @@ void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COL
 )";
 }
 
+// DE-395 G1: the blades' depth alone, with the alpha test of grass_fs (threshold 0.6, the value the one pass passes to it).
+inline std::string DepthGlue() {
+    return R"(
+sampler2D md_s0 : register(s0);
+// every stage input stays in use: the input-location compaction would otherwise move texCoord onto the colour's location
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0) { clip(tex2D(md_s0, texCoord).a - 0.6 + color.a * 1e-9); }
+)";
+}
+
 }  // namespace md::grasspass

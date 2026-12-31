@@ -23,7 +23,8 @@ struct State {
     std::string kd;
     Stage vs, fs;
     SDL_GPUGraphicsPipeline* pipe = nullptr;
-    SDL_GPUGraphicsPipeline* one = nullptr; SDL_GPUShader* one_fs = nullptr;   // the one-pass variant (one colour target, D32 depth)
+    SDL_GPUGraphicsPipeline* one = nullptr; SDL_GPUShader* one_fs = nullptr;
+    SDL_GPUGraphicsPipeline* one_depth = nullptr; SDL_GPUGraphicsPipeline* one_equal = nullptr; Stage depth_fs;   // MD_ONEPASS_GRASSPREPASS: depth of the blades first, then shading where the depth is equal   // the one-pass variant (one colour target, D32 depth)
     SDL_GPUSampler* smp = nullptr;
     GpuTexture none;                       // interiorClip: (0, 0, 0, 0) = no interior clip
     SDL_GPUBuffer *vbo = nullptr, *ibo = nullptr;
@@ -274,6 +275,14 @@ bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour) {
     gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1; gi.target_info.has_depth_stencil_target = true; gi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     S.one = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
     if (!S.one) fprintf(stderr, "[Grass] one pass pipeline: %s\n", SDL_GetError());
+    if (S.one && getenv("MD_ONEPASS_GRASSPREPASS") && Build(S.depth_fs, DepthGlue(), {}, 'f', 1, "one pass blade depth")) {
+        gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL; gi.depth_stencil_state.enable_depth_write = false;
+        S.one_equal = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
+        gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS; gi.depth_stencil_state.enable_depth_write = true;
+        gi.fragment_shader = S.depth_fs.sh; ct.blend_state.enable_color_write_mask = true; ct.blend_state.color_write_mask = 0;
+        S.one_depth = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
+        if (!S.one_equal || !S.one_depth) fprintf(stderr, "[Grass] one pass depth pipelines: %s\n", SDL_GetError());
+    }
     return S.one != nullptr;
 }
 
@@ -291,34 +300,38 @@ void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         SDL_GPUTextureSamplerBinding tb[3] = { { S.none.SDLTexture(), S.none.SDLSampler() }, { S.tex[i]->SDLTexture(), S.smp }, { S.tex[i]->SDLTexture(), S.smp } };
         SDL_BindGPUFragmentSamplers(rp, 0, tb, 3);
     };
-    static const bool sorted = !getenv("MD_ONEPASS_GRASSNOSORT");   // visible pages nearest first, one draw each, so early depth drops the blades behind
-    static int last_vis = -1;
-    if (!sorted) {
-        const Drawn d = DrawPages(rp, view_proj, bind_run);
-        if (d.pages_vis != last_vis) fprintf(stderr, "[Grass] one pass: draws %d, cells visible %d of %d, blades drawn %zu of %zu\n", d.draws, d.pages_vis, d.pages_seen, d.blades, S.mesh.blades);
-        last_vis = d.pages_vis;
-        return;
-    }
+    // visible pages nearest first, one draw each: early depth drops the blades behind
     struct Near { float d2; int page; };
     static Near list[4096];
+    static int last_vis = -1;
     int n = 0;
     for (size_t j = 0; j < S.mesh.pages.size() && n < 4096; ++j) {
         const Page& P = S.mesh.pages[j];
-        if (!md::world::PageVisible(view_proj, P.box)) continue;
+        if (!md::world::PageVisible(view_proj, P.box) || (size_t)P.run >= S.tex.size() || !S.tex[P.run]->SDLTexture()) continue;
         const float dx = 0.5f * (P.box.lo[0] + P.box.hi[0]) - cam[0], dz = 0.5f * (P.box.lo[2] + P.box.hi[2]) - cam[2];
         list[n++] = { dx * dx + dz * dz, (int)j };
     }
-    std::sort(list, list + n, [](const Near& a, const Near& b) { return a.d2 < b.d2; });
-    int bound = -1;
-    for (int j = 0; j < n; ++j) {
-        const Page& P = S.mesh.pages[list[j].page];
-        if ((size_t)P.run >= S.tex.size() || !S.tex[P.run]->SDLTexture()) continue;
-        if (P.run != bound) { bind_run((size_t)P.run); bound = P.run; }
-        SDL_DrawGPUIndexedPrimitives(rp, P.index_count, 1, P.first_index, 0, 0);
+    std::sort(list, list + n, [](const Near& x, const Near& y) { return x.d2 < y.d2; });
+    auto draw = [&](auto&& bind) {
+        int bound = -1;
+        for (int j = 0; j < n; ++j) {
+            const Page& P = S.mesh.pages[list[j].page];
+            if (P.run != bound) { bind((size_t)P.run); bound = P.run; }
+            SDL_DrawGPUIndexedPrimitives(rp, P.index_count, 1, P.first_index, 0, 0);
+        }
+    };
+    if (S.one_depth && S.one_equal) {
+        SDL_BindGPUGraphicsPipeline(rp, S.one_depth);
+        draw([&](size_t i) { const SDL_GPUTextureSamplerBinding tb = { S.tex[i]->SDLTexture(), S.smp }; SDL_BindGPUFragmentSamplers(rp, 0, &tb, 1); });
+        SDL_BindGPUGraphicsPipeline(rp, S.one_equal);
+        bind_shading(rp, cmd, user);
     }
-    size_t blades = 0;
-    for (int j = 0; j < n; ++j) blades += S.mesh.pages[list[j].page].blades;
-    if (n != last_vis) fprintf(stderr, "[Grass] one pass: sorted, cells visible %d of %zu, blades drawn %zu of %zu\n", n, S.mesh.pages.size(), blades, S.mesh.blades);
+    draw(bind_run);
+    if (n != last_vis) {
+        size_t blades = 0;
+        for (int j = 0; j < n; ++j) blades += S.mesh.pages[list[j].page].blades;
+        fprintf(stderr, "[Grass] one pass: cells visible %d of %zu, blades drawn %zu of %zu\n", n, S.mesh.pages.size(), blades, S.mesh.blades);
+    }
     last_vis = n;
 }
 
@@ -326,6 +339,9 @@ void Shutdown() {
     if (!S.dev) return;
     if (S.one) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one);
     if (S.one_fs) SDL_ReleaseGPUShader(S.dev, S.one_fs);
+    if (S.one_depth) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one_depth);
+    if (S.one_equal) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one_equal);
+    if (S.depth_fs.sh) SDL_ReleaseGPUShader(S.dev, S.depth_fs.sh);
     if (S.vbo) SDL_ReleaseGPUBuffer(S.dev, S.vbo);
     if (S.ibo) SDL_ReleaseGPUBuffer(S.dev, S.ibo);
     if (S.pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.pipe);

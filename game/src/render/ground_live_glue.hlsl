@@ -135,8 +135,29 @@ uniform float md_threshold; uniform float3 md_cameraPos; uniform float md_waterH
 sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2);
 void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0, [[vk::location(2)]] float4 worldPos : TEXCOORD1, out float4 gwColour : SV_Target0)
 {
+#ifdef OWN_GRASS_FLAT   // cost split: the alpha test and a constant
+    clip(tex2D(md_s1, texCoord).a - md_threshold);
+    gwColour = float4(0.3, 0.25, 0.2, 1.0);
+    return;
+#endif
     GBuffer buffer;
     gr_orig_fs(fragCoord, color, texCoord, worldPos, md_threshold, farClip, md_cameraPos, viewport, md_s0, md_s1, md_s2, md_waterHeightRel, md_wetness, buffer);
+#ifdef OWN_GRASS_TEX   // cost split: the install program, no light, no fog
+    gwColour = buffer.buf0;
+    return;
+#endif
+#ifdef OWN_GRASS_FOG   // cost split: the install program and the fog volume, no light
+    float3 fogPos = float3((worldPos.x - gw_originM.x) * gw_originM.w, worldPos.y * gw_originM.w, (worldPos.z - gw_originM.y) * gw_originM.w);
+    float3 camF = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
+    float fd = min(length(fogPos - camF) / farClip, 0.99999) * farClip;
+    float ft = saturate(log(fd / md_fogVolDn) / log(farClip / md_fogVolDn)) * 31.0;
+    float f0 = floor(ft), f1 = min(f0 + 1.0, 31.0);
+    float2 suv = fragCoord.xy * viewport.zw;
+    float fu = clamp(suv.x, 0.5 / 64.0, 1.0 - 0.5 / 64.0);
+    float4 fa = lerp(md_fogVol.SampleLevel(Linear, float2((f0 + fu) / 32.0, suv.y), 0.0), md_fogVol.SampleLevel(Linear, float2((f1 + fu) / 32.0, suv.y), 0.0), ft - f0);
+    gwColour = float4((buffer.buf0.rgb * (1.0 - fa.a) + fa.rgb) * md_exposure, 1.0);
+    return;
+#endif
     float3 posU = float3((worldPos.x - gw_originM.x) * gw_originM.w, worldPos.y * gw_originM.w, (worldPos.z - gw_originM.y) * gw_originM.w);
     gwColour = gwShade(fragCoord, posU, worldPos.xyz, buffer);
 }
