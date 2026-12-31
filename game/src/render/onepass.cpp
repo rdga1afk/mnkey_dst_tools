@@ -59,7 +59,7 @@ struct State {
     md::GroundLiveGroup gg, gg1;   // gg1: gg as a one-biome group, for the tile program
     md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
-    GpuPipeline tile_draw[4];
+    GpuPipeline tile_draw[4], tile_bake[4];
 };
 State g;
 
@@ -80,6 +80,28 @@ int g_baked = 0;
 int FindTile(int c, const md::TerrainLodNode& n) {
     for (int i = 0; i < g_tc[c].used; ++i) if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size) return i;
     return -1;
+}
+
+// the node's mesh from above into its layer: the vertex program's inputs are exactly the live ones (same heights, normals, stitching)
+void BakeTile(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode& n, int instance, const md::GroundLiveGroup& grp, const TileClass& t, int layer) {
+    SceneRender& sr = SceneRender::Get();
+    if (grp.biome_count < 1 || grp.biome_count > 4) return;
+    // column-major: x over the node -> -1..1, z over the node -> 1..-1 (row 0 = the z minimum), depth constant
+    float top[16] = {};
+    top[0] = 2.f / n.size; top[12] = -2.f * n.origin_x / n.size - 1.f; top[9] = -2.f / n.size; top[13] = 2.f * n.origin_z / n.size + 1.f; top[14] = 0.5f; top[15] = 1.f;
+    for (int l = 0; l < t.levels; ++l) {   // every mip is baked by the program itself at its own texel density
+        SDL_GPUColorTargetInfo ct[2] = {};
+        ct[0].texture = t.albedo; ct[1].texture = t.normal;
+        for (auto& c : ct) { c.layer_or_depth_plane = (Uint32)layer; c.mip_level = (Uint32)l; c.load_op = SDL_GPU_LOADOP_DONT_CARE; c.store_op = SDL_GPU_STOREOP_STORE; }
+        SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, ct, 2, nullptr);
+        if (!rp) return;
+        sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, top, sr.granite_abs_cam_[0], sr.granite_abs_cam_[1], sr.granite_abs_cam_[2]);
+        SDL_BindGPUGraphicsPipeline(rp, g.tile_bake[grp.biome_count - 1].SDLPipeline());
+        md::GroundLiveDriver::Get().Pass().OnePassBakeBind(rp, cmd, g.gf, grp, t.side >> l);
+        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);   // binds the index buffer; node 0 falls outside this tile's square unless it is the node
+        if (instance > 0) SDL_DrawGPUIndexedPrimitives(rp, (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3, 1, 0, 0, (Uint32)instance);
+        SDL_EndGPURenderPass(rp);
+    }
 }
 
 void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, int count, const float cam[3]) {
@@ -132,7 +154,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
             g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, 0 };
             const float tile[4] = { n.origin_x, n.origin_z, n.size, (float)t.side };
             static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
-            if ((!stop_after || g_tile_frame <= stop_after) && pass.OnePassBake(cmd, g.gf, g.groups[k], t.albedo, t.normal, layer, hm.Texture(), tile, hmv, g_terrain_lod_patch == 64 ? 64 : 16, t.levels)) ++g_baked;
+            if (!stop_after || g_tile_frame <= stop_after) { BakeTile(cmd, nodes[i], i, g.groups[k], t, layer); ++g_baked; }
         }
         g_slot[got][layer].frame = g_tile_frame;
         g_node_tile[i] = { (uint8_t)got, (uint8_t)(boosted ? 2 : 1), (uint16_t)layer };
@@ -324,7 +346,7 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
         if (ok && Rung() >= 11 && !md_onepass_install_light(g.gl)) { ok = false; fprintf(stderr, "[onepass] ERROR install light inputs not ready\n"); }
         for (int n = 1; n <= 4 && ok; ++n) {   // one variant per biome count, compiled up front (no stall inside the measured window)
             // the engine's table of run-time shaders has 8 places: with tiles only the tile programs are made (the bake programs are built by the pass itself)
-            const char* spv = Tiles() ? d.Pass().OnePassShader(n, false, 1) : d.Pass().OnePassShader(n, Rung() >= 11);
+            const char* spv = Tiles() ? d.Pass().OnePassShader(1, false, 1) : d.Pass().OnePassShader(n, Rung() >= 11);
             if (!spv) { ok = false; break; }
             GpuPipeline::Desc t;
             t.layout.count = 0;
@@ -334,7 +356,16 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
             t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
             GroundDepthState(t);
-            if (Tiles()) { t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2; ok = d.Pass().OnePassShader(n, false, 2) && g.tile_draw[n - 1].Create(t); }
+            if (Tiles()) {   // one draw program (the biomes are in the tile), one bake program per biome count
+                t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2;
+                if (n == 1) ok = g.tile_draw[0].Create(t);
+                const char* bspv = d.Pass().OnePassShader(n, false, 2);
+                GpuPipeline::Desc b;
+                b.layout.count = 0; b.raster.depth_test = false; b.raster.depth_write = false; b.raster.cull_back = false; b.has_depth_target = false;
+                b.vert_uniform_bufs = 1; b.vert_samplers = 5; b.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; b.frag_path = "onepass_tile_bake"; b.frag_spv_path = bspv;
+                b.frag_uniform_bufs = 1; b.frag_samplers = 12; b.color_format = b.color_format2 = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+                ok = ok && bspv && g.tile_bake[n - 1].Create(b);
+            }
             else ok = g.install[n - 1].Create(t);
         }
         if (ok) g.install_state = 1;
@@ -400,7 +431,8 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
                     bound_cls = g_node_tile[i].cls;
                 }
                 const float tile[4] = { g_nodes[i].origin_x, g_nodes[i].origin_z, g_nodes[i].size, (float)t.side };
-                pass.OnePassTile(cmd, tile, g_node_tile[i].layer, (float)g_node_tile[i].boosted);
+                static const bool one_tile = getenv("MD_ONEPASS_ONETILE") != nullptr;   // cost split: every node samples layer 0 of its class
+                pass.OnePassTile(cmd, tile, one_tile ? 0 : g_node_tile[i].layer, (float)g_node_tile[i].boosted);
                 if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
                 else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
             }

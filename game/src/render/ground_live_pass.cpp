@@ -322,20 +322,7 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) return nullptr;
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
     for (const auto& u : mem) v.mem.push_back({ u.name, { u.offset, u.array_stride } });
-    if (kind == 2) {   // the bake is a fullscreen triangle into the two tile layers
-        hlsl::Compiled vc;
-        if (!hlsl::Compile("void main(uint id : SV_VertexID, out float4 p : SV_Position) { p = float4(float(id == 1 ? 3 : -1), float(id == 2 ? 3 : -1), 0.0, 1.0); }\n", {}, 'v', vc)) return nullptr;
-        SDL_GPUShaderCreateInfo si = {}; si.code = (const Uint8*)vc.spv.data(); si.code_size = vc.spv.size() * 4; si.entrypoint = "main"; si.format = SDL_GPU_SHADERFORMAT_SPIRV; si.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-        SDL_GPUShader* bvs = SDL_CreateGPUShader(dev_, &si); if (!bvs) return nullptr;
-        si.code = (const Uint8*)fc.spv.data(); si.code_size = fc.spv.size() * 4; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; si.num_samplers = 13; si.num_uniform_buffers = 1;
-        v.fs = SDL_CreateGPUShader(dev_, &si); if (!v.fs) { SDL_ReleaseGPUShader(dev_, bvs); return nullptr; }
-        SDL_GPUColorTargetDescription ct[2] = {}; ct[0].format = ct[1].format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-        SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = bvs; gi.fragment_shader = v.fs; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        gi.target_info.color_target_descriptions = ct; gi.target_info.num_color_targets = 2;
-        v.pipe = SDL_CreateGPUGraphicsPipeline(dev_, &gi); SDL_ReleaseGPUShader(dev_, bvs);
-        if (!v.pipe) return nullptr;
-    }
-    if (kind != 2) hlsl::RegisterForPipeline(fc);
+    hlsl::RegisterForPipeline(fc);
     path = fc.cache_path;
     return path.c_str();
 }
@@ -352,7 +339,14 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     if (light) { tb[12] = { light->ambient_map, light->ambient_smp ? light->ambient_smp : linear_ }; tb[13] = { light->irr_cube, light->irr_smp ? light->irr_smp : linear_ }; tb[14] = { light->spec_cube, light->spec_smp ? light->spec_smp : linear_ }; }
     SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
     const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
-    if (tiled) { tb[4] = { tile_albedo, linear_ }; tb[15] = { tile_normal, linear_ }; }
+    if (tiled && !tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        sc.address_mode_u = sc.address_mode_v = sc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sc.max_lod = 16; tile_clamp_ = SDL_CreateGPUSampler(dev_, &sc); }
+    if (tiled) { tb[4] = { tile_albedo, tile_clamp_ }; tb[15] = { tile_normal, tile_clamp_ }; }
+    if (tiled) if (const char* e = getenv("MD_ONEPASS_TILEANISO")) {   // test: anisotropic tile sampling at draw
+        if (!tile_aniso_) { SDL_GPUSamplerCreateInfo sa = {}; sa.min_filter = sa.mag_filter = SDL_GPU_FILTER_LINEAR; sa.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+            sa.address_mode_u = sa.address_mode_v = sa.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sa.enable_anisotropy = true; sa.max_anisotropy = (float)atof(e); sa.max_lod = 16; tile_aniso_ = SDL_CreateGPUSampler(dev_, &sa); }
+        if (tile_aniso_) tb[4].sampler = tb[15].sampler = tile_aniso_;
+    }
     SDL_BindGPUFragmentSamplers(rp, 0, tb, tiled ? kTileSamplers : light ? kOnePassSamplers : 12);
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
@@ -362,31 +356,17 @@ void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4],
     SDL_PushGPUFragmentUniformData(cmd, 1, u, sizeof(u));
 }
 
-bool GroundLivePass::OnePassBake(SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, SDL_GPUTexture* albedo, SDL_GPUTexture* normal, int layer, SDL_GPUTexture* hmap, const float tile[4], const float hm[4], int mesh_quads, int levels) {
-    if (g.biome_count < 1 || g.biome_count > 4 || !OnePassShader(g.biome_count, false, 2)) return false;
+void GroundLivePass::OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side) {
+    if (g.biome_count < 1 || g.biome_count > 4) return;
     Variant& v = one_[g.biome_count - 1 + 12];
     SDL_GPUTextureSamplerBinding tb[kTileSamplers];
-    FillGroup(v, f, g, (int)tile[3], (int)tile[3], tb);
-    tb[12] = { hmap, nearest_ };
+    FillGroup(v, f, g, side, side, tb);
     // a steep face stretches the texel along one axis: without anisotropy the layer's mip follows the long axis and blurs both
     if (!aniso_) { SDL_GPUSamplerCreateInfo sa = {}; sa.min_filter = sa.mag_filter = SDL_GPU_FILTER_LINEAR; sa.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         sa.address_mode_u = sa.address_mode_v = sa.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT; sa.enable_anisotropy = true; sa.max_anisotropy = 8; sa.max_lod = 16; aniso_ = SDL_CreateGPUSampler(dev_, &sa); }
     if (aniso_) for (int i : { 0, 1, 6, 7, 8, 9, 10, 11 }) tb[i].sampler = aniso_;
-    SetIn(v, "gw_tile", tile, 4); SetIn(v, "gw_hmap", hm, 4);
-    for (int l = 0; l < levels; ++l) {   // every mip is baked by the program itself at its own texel density
-        SDL_GPUColorTargetInfo ct[2] = {};
-        ct[0].texture = albedo; ct[1].texture = normal;
-        for (auto& t : ct) { t.layer_or_depth_plane = (Uint32)layer; t.mip_level = (Uint32)l; t.load_op = SDL_GPU_LOADOP_DONT_CARE; t.store_op = SDL_GPU_STOREOP_STORE; }
-        SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, ct, 2, nullptr);
-        if (!rp) return false;
-        const float mesh[4] = { (float)mesh_quads, (float)((int)tile[3] >> l), 0.f, 0.f }; SetIn(v, "gw_mesh", mesh, 4);
-        SDL_BindGPUGraphicsPipeline(rp, v.pipe);
-        SDL_BindGPUFragmentSamplers(rp, 0, tb, 13);
-        SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
-        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(rp);
-    }
-    return true;
+    SDL_BindGPUFragmentSamplers(rp, 0, tb, 12);
+    SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
 
 bool GroundLivePass::Run(SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup* groups, int n) {
