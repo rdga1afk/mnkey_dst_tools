@@ -145,6 +145,10 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         const bool is_steep = (n.y_max - n.y_min) > steep * n.size, cliff = CliffLive() && is_steep;
         const bool boosted = !CliffLive() && c < 4 && is_steep;
         if (boosted) { g_extra_mtex += 0.75e-6 * g_tc[c + 1].side * g_tc[c + 1].side; ++c; }
+        // near ground needs far more texels than any tile: within this many metres a node is drawn by the material program
+        static const float near_live = getenv("MD_ONEPASS_NEARLIVE") ? (float)atof(getenv("MD_ONEPASS_NEARLIVE")) : 0.f;
+        const float dy = std::max({ n.y_min - cam[1], cam[1] - n.y_max, 0.f });
+        if (near_live > 0.f && dx * dx + dy * dy + dz * dz < near_live * near_live) { g_node_tile[i] = { 0, 1, 0, cliff, true, false }; continue; }
         // the tile it has now: the wanted class or bigger, else the biggest smaller one
         int layer = -1, got = c;
         for (int up = c; up < 5 && layer < 0; ++up) if ((layer = FindTile(up, n)) >= 0) got = up;
@@ -189,7 +193,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     for (int i = 0; i < count; ++i) { frame_live += g_node_tile[i].live; g_stat_coarse += g_node_tile[i].coarse; }
     g_stat_live += frame_live;
     static bool filled = false;   // from an empty cache (start or teleport): frames until every node has a tile
-    if (!filled && count > 0 && frame_live == 0) { filled = true; fprintf(stderr, "[onepass] every node has a tile after %u frames\n", g_tile_frame); }
+    if (!filled && count > 0 && spent == 0.f) { filled = true; fprintf(stderr, "[onepass] every node has a tile after %u frames\n", g_tile_frame); }
     if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] nodes a frame without a tile %.1f, coarse %.1f\n", g_stat_live / 100.0, g_stat_coarse / 100.0); g_stat_live = g_stat_coarse = 0;
         fprintf(stderr, "[onepass] wanted a frame by side 64..1024: %.0f %.0f %.0f %.0f %.0f\n", g_stat_want[0] / 100.0, g_stat_want[1] / 100.0, g_stat_want[2] / 100.0, g_stat_want[3] / 100.0, g_stat_want[4] / 100.0); for (long& v : g_stat_want) v = 0;
         fprintf(stderr, "[onepass] extra %.1f M texels; tiles baked %d, held %d %d %d %d %d\n", g_extra_mtex, g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
