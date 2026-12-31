@@ -655,15 +655,26 @@ bool Grass() { static const bool v = getenv("MD_ONEPASS_GRASS") != nullptr; retu
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
     if (!Grass() || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
-    static const bool ok = md::grasspass::InitOnePass(pass.OnePassShader(1, true, 6), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()));
+    static const bool vlight = getenv("MD_ONEPASS_GRASSVLIGHT") != nullptr;   // E3: light and fog of the blades per vertex
+    static const bool ok = [&] {
+        const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr());
+        const char* colour_spv = pass.OnePassShader(1, true, 6);   // also sets up the values of the per-pixel program
+        if (!vlight) return md::grasspass::InitOnePass(colour_spv, format);
+        const char* vs = pass.OnePassShader(1, true, 7);
+        const char* fs = pass.OnePassShader(1, true, 8);
+        const bool made = vs && fs && md::grasspass::InitOnePass(fs, format, vs);
+        if (!made) fprintf(stderr, "[onepass] ERROR grass per-vertex programs: per pixel %d, vertex %d, pixel %d\n", colour_spv != nullptr, vs != nullptr, fs != nullptr);
+        return made;
+    }();
     if (!ok) return;
     static const bool vs_only = getenv("MD_ONEPASS_GRASSVSONLY") != nullptr;
-    md::grasspass::DrawOnePass(rp, cmd, vp, cam, 1.f / 60.f, [](SDL_GPURenderPass* r, SDL_GPUCommandBuffer* c, void*) {
+    md::grasspass::DrawOnePass(rp, cmd, vp, cam, 1.f / 60.f, [](SDL_GPURenderPass* r, SDL_GPUCommandBuffer* c, void* user) {
         float sun[4], col[4], amb[4];
         for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
         amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
-        md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl);
-    }, nullptr, vs_only);
+        md::GrassVsValues vv = { static_cast<const float*>(user), md::grasspass::Phase() };
+        md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl, vlight ? &vv : nullptr);
+    }, const_cast<float*>(vp), vs_only);
     const SDL_Rect all = { 0, 0, g.dw, g.dh };
     SDL_SetGPUScissor(rp, &all);
 }

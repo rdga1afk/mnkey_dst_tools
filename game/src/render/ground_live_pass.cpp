@@ -41,6 +41,8 @@ bool GroundLivePass::Init(SDL_GPUDevice* dev, const std::string& kd) {
         for (size_t at; (at = own_glue_.find("@DIR@")) != std::string::npos;) own_glue_.replace(at, 5, dir);
         fogvol_glue_ = ReadAll(DataPath("game/src/render/onepass_fogvol.hlsl"));
         for (size_t at; (at = fogvol_glue_.find("@DIR@")) != std::string::npos;) fogvol_glue_.replace(at, 5, dir);
+        vlight_glue_ = ReadAll(DataPath("game/src/render/onepass_grass_vlight.hlsl"));
+        for (size_t at; (at = vlight_glue_.find("@DIR@")) != std::string::npos;) vlight_glue_.replace(at, 5, dir);
     }
     hlsl::Compiled vc;
     if (!hlsl::Compile(kVert, {}, 'v', vc)) { MD_LOG(MD_LOG_WARNING, "ground live: vertex: %s", vc.log.c_str()); return false; }
@@ -307,7 +309,7 @@ void GroundLivePass::FillGroup(Variant& v, const GroundLiveFrame& f, const Groun
 
 const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int kind) {
     if (biomes < 1 || biomes > 4 || one_glue_.empty() || (kind && own_glue_.empty())) return nullptr;
-    const int at = kind == 6 ? 25 : kind == 5 ? 24 : biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : kind == 3 ? 16 : kind == 4 ? 20 : install_light ? 4 : 0);
+    const int at = kind >= 7 ? 19 + kind : kind == 6 ? 25 : kind == 5 ? 24 : biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : kind == 3 ? 16 : kind == 4 ? 20 : install_light ? 4 : 0);
     std::string& path = one_path_[at];
     if (!path.empty()) return path.c_str();
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
@@ -318,14 +320,15 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
     if (kind == 5) defs = "#define DX11\n";
     if (kind == 6) defs += "#define GW_GRASS\n";   // install_light is set by the caller
+    if (kind >= 7) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
-    const bool own = (kind != 0 && kind != 6) || (install_light && own_material && !own_glue_.empty());
+    const bool own = (kind != 0 && kind < 6) || (install_light && own_material && !own_glue_.empty());
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
-    if (!hlsl::Compile(defs + (kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
+    if (!hlsl::Compile(defs + (kind >= 7 ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, kind == 7 ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
-    if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) return nullptr;
+    if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) { fprintf(stderr, "[WARN] ground live: one-pass program %d: no uniform block (%zu words)\n", kind, fc.spv.size()); return nullptr; }
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
     for (const auto& u : mem) v.mem.push_back({ u.name, { u.offset, u.array_stride } });
     hlsl::RegisterForPipeline(fc);
@@ -346,7 +349,7 @@ void GroundLivePass::SetOneFog(Variant& v) {
     }
 
 // DE-395 R15: constants and the sixteen samplers of the grass variant; the caller rebinds s0..s2 (interior clip, sprite) per run
-void GroundLivePass::OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams& light) {
+void GroundLivePass::OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams& light, const GrassVsValues* vs_values) {
     Variant& v = one_[25];
     if (v.ub.empty()) return;
     if (!tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
@@ -363,6 +366,26 @@ void GroundLivePass::OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffe
     const float camU[3] = { (f.cam_ws[0] - 14745.6f) * 10.f, f.cam_ws[1] * 10.f, (f.cam_ws[2] - 14745.6f) * 10.f };
     SetIn(v, "md_cameraPos", camU, 3);
     SetOneFog(v);
+    if (vs_values) {   // E3: light and fog in the vertex program; the pixel program's textures are the run's own
+        Variant& vv = one_[26]; Variant& pv = one_[27];
+        if (vv.ub.empty() || pv.ub.empty()) return;
+        for (Variant* t : { &vv, &pv }) {
+            SetIn(*t, "viewport", vpt, 4); SetIn(*t, "gw_originM", origin, 4); SetIn(*t, "farClip", &f.far_clip, 1); SetIn(*t, "md_fogVolDn", &dn, 1);
+            SetIn(*t, "md_threshold", &thr, 1); SetIn(*t, "md_waterHeightRel", &wh, 1); SetIn(*t, "md_wetness", &wet, 1); SetIn(*t, "md_cameraPos", camU, 3);
+            SetIn(*t, "gw_sun", sun, 4); SetIn(*t, "gw_sunCol", sun_col, 4); SetIn(*t, "gw_ambCol", amb, 4); SetIn(*t, "gw_camWsOne", cam, 4);
+            SetOneFog(*t);   // md_exposure
+        }
+        const float freq = 20.f, dir[3] = { 0.3f, 0.f, 0.f }, fade = 100.f, gh = 0.1f;   // as grass_pass.cpp VertexUniforms
+        const char* rows[4] = { "md_vp0", "md_vp1", "md_vp2", "md_vp3" };
+        for (int r = 0; r < 4; ++r) SetIn(vv, rows[r], vs_values->view_proj + 4 * r, 4);
+        SetIn(vv, "md_time", &vs_values->time, 1); SetIn(vv, "md_frequency", &freq, 1); SetIn(vv, "md_direction", dir, 3); SetIn(vv, "md_camPos", f.cam_ws, 3);
+        SetIn(vv, "md_fadeRange", &fade, 1); SetIn(vv, "md_grassHeight", &gh, 1);
+        const SDL_GPUTextureSamplerBinding vt[4] = { tb[12], tb[13], tb[14], tb[15] };
+        SDL_BindGPUVertexSamplers(rp, 0, vt, 4);
+        SDL_PushGPUVertexUniformData(cmd, 0, vv.ub.data(), vv.ub_size);
+        SDL_PushGPUFragmentUniformData(cmd, 0, pv.ub.data(), pv.ub_size);
+        return;
+    }
     SDL_BindGPUFragmentSamplers(rp, 0, tb, kTileSamplers);
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }

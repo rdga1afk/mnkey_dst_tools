@@ -252,28 +252,42 @@ void Record(const Frame& f) {
     last_vis = d.pages_vis;
 }
 
-bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour) {
+float Phase() { return S.phase; }
+
+bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour, const char* vertex_spv) {
     if (S.one) return true;
     if (!S.ready || !fragment_spv) return false;
     size_t bytes = 0;
     void* code = SDL_LoadFile(fragment_spv, &bytes);
     if (!code) { fprintf(stderr, "[Grass] one pass: cannot read %s\n", fragment_spv); return false; }
     SDL_GPUShaderCreateInfo si = {}; si.code = (const Uint8*)code; si.code_size = bytes; si.entrypoint = "main"; si.format = SDL_GPU_SHADERFORMAT_SPIRV; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 16; si.num_uniform_buffers = 1;
+    si.num_samplers = vertex_spv ? 3 : 16; si.num_uniform_buffers = 1;
     S.one_fs = SDL_CreateGPUShader(S.dev, &si);
     SDL_free(code);
     if (!S.one_fs) { fprintf(stderr, "[Grass] one pass: %s\n", SDL_GetError()); return false; }
+    SDL_GPUShader* one_vs = nullptr;
+    if (vertex_spv) {
+        size_t vbytes = 0;
+        void* vcode = SDL_LoadFile(vertex_spv, &vbytes);
+        if (!vcode) { fprintf(stderr, "[Grass] one pass: cannot read %s\n", vertex_spv); return false; }
+        SDL_GPUShaderCreateInfo vi = {}; vi.code = (const Uint8*)vcode; vi.code_size = vbytes; vi.entrypoint = "main"; vi.format = SDL_GPU_SHADERFORMAT_SPIRV; vi.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+        vi.num_samplers = 4; vi.num_uniform_buffers = 1;
+        one_vs = SDL_CreateGPUShader(S.dev, &vi);
+        SDL_free(vcode);
+        if (!one_vs) { fprintf(stderr, "[Grass] one pass vertex: %s\n", SDL_GetError()); return false; }
+    }
     SDL_GPUVertexBufferDescription vb = {}; vb.slot = 0; vb.pitch = sizeof(Vertex); vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
     SDL_GPUVertexAttribute va[3] = {};
     va[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }; va[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, 12 }; va[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 16 };
     SDL_GPUColorTargetDescription ct = {}; ct.format = colour;
-    SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = S.vs.sh; gi.fragment_shader = S.one_fs; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = one_vs ? one_vs : S.vs.sh; gi.fragment_shader = S.one_fs; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     gi.vertex_input_state.vertex_buffer_descriptions = &vb; gi.vertex_input_state.num_vertex_buffers = 1; gi.vertex_input_state.vertex_attributes = va; gi.vertex_input_state.num_vertex_attributes = 3;
     gi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL; gi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     gi.depth_stencil_state.enable_depth_test = true; gi.depth_stencil_state.enable_depth_write = true; gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
     gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1; gi.target_info.has_depth_stencil_target = true; gi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     S.one = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
     if (!S.one) fprintf(stderr, "[Grass] one pass pipeline: %s\n", SDL_GetError());
+    if (one_vs) SDL_ReleaseGPUShader(S.dev, one_vs);
     return S.one != nullptr;
 }
 

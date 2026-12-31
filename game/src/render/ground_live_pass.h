@@ -73,6 +73,8 @@ struct GroundLiveFogParams {
     float horizon[4] = { 0.f, 0.f, 0.f, 0.f };      // horizonClouds
     float exposure = 1.f;
 };
+struct GrassVsValues { const float* view_proj; float time; };   // E3: what the blade vertex program needs besides the light
+
 class GroundLivePass {
 public:
     bool Init(SDL_GPUDevice* dev, const std::string& kenshi_dir);   // false + log when the original files do not compile
@@ -114,10 +116,10 @@ public:
     // DE-395 F1: the fog volume atlas (onepass_fogvol.hlsl): the pass builds it each frame into a target of kFogVolW x kFogVolH, the tile program reads it
     static constexpr int kFogVolW = 64 * 32, kFogVolH = 36;
     void SetOnePassFogVolume(SDL_GPUTexture* t) { one_fogvol_ = t; }
-    void OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams& light);
+    void OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams& light, const GrassVsValues* vs_values = nullptr);
     void OnePassFogVolDraw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const float rays[3][4]);   // the pipeline is bound by the caller; rays: at the full-screen triangle's corners
     void SetOnePassFog(const GroundLiveFogParams& p) { one_fog_ = p; }   // DE-395 R12: used by programs that have the fog uniforms
-    const char* OnePassShader(int biomes, bool install_light, int kind = 0);
+    const char* OnePassShader(int biomes, bool install_light, int kind = 0);   // kinds 7 / 8: E3 blade vertex / pixel program
     void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
                      SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr, bool cliffs = false);   // cliffs: the steep-node tile variant of the group   // both set: the tile variant
     void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost = 1.f, float coarse = 0.f);   // boost: the extra tile size of a steep node   // after OnePassBind of the tile variant: the node's tile
@@ -132,7 +134,7 @@ private:
         unsigned ub_size = 0;
     };
     SDL_GPUSampler* aniso_ = nullptr; SDL_GPUSampler* tile_aniso_ = nullptr; SDL_GPUSampler* tile_clamp_ = nullptr;   // the tile bake; a draw test
-    GroundLiveFogParams one_fog_; void SetOneFog(Variant& v); SDL_GPUTexture* one_fogvol_ = nullptr; Variant one_[26]; std::string one_glue_, own_glue_, fogvol_glue_, one_path_[26]; std::vector<std::string> one_deps_;
+    GroundLiveFogParams one_fog_; void SetOneFog(Variant& v); SDL_GPUTexture* one_fogvol_ = nullptr; Variant one_[28]; std::string one_glue_, own_glue_, fogvol_glue_, vlight_glue_, one_path_[28]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };
