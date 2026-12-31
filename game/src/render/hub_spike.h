@@ -41,6 +41,7 @@ public:
     // instanced-path fragment variants (cost decomposition): 0 full, 1 constant colour, 2 depth only (colour mask 0, no discard), 3 depth only with the texture alpha cut-out
     static void SetVariant(int v) { variant_ = v; }
     static bool Instanced() { return instanced_; }
+    static void SetOverride(GpuPipeline* p) { override_ = p; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push)
     static void SetTerrainInGbuf(bool on) { terrain_in_gbuf_ = on; }   // set by the frame each frame: while on, Draw skips the terrain batches (DrawGbuf draws them)
     void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);
     static void SetOcclusion(bool on) { occlusion_ = on; }   // cull spheres hidden behind the depth of a frame kLatency frames ago (HzbPass), default on (owner 17.10, #119)
@@ -68,6 +69,7 @@ public:
     static inline float occ_share_ = 0.f;   // largest culled share of a slot this frame (reset by the HZB tick), decides whether the HZB is recorded every frame
 private:
     static inline int variant_ = 0;
+    static inline GpuPipeline* override_ = nullptr;
     void BuildTiles(Batch& b);
     Batch batches_[MAX_BATCHES];
     int batch_count_ = 0;

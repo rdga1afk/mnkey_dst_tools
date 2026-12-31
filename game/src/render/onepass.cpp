@@ -1,0 +1,298 @@
+#include "onepass.h"
+#include "hub_spike.h"
+#include "horizon_cull.h"
+#include "town_buildings.h"
+#include "ground_live_driver.h"
+#include "scene_render.h"
+#include <monkey_dust/io/fcs_gamedata.h>
+#include <monkey_dust/platform/window.h>
+#include <monkey_dust/render/biome_layer_arrays.h>
+#include <monkey_dust/render/gpu_device.h>
+#include <monkey_dust/render/gpu_pipeline.h>
+#include <monkey_dust/render/kenshi_sky.h>
+#include <monkey_dust/world/terrain_lod_tree.h>
+#include <monkey_dust/render/light_system.h>
+#include <monkey_dust/render/terrain_quadtree_renderer.h>
+#include <monkey_dust/world/biome_def.h>
+#include <monkey_dust/world/ground_pack.h>
+#include <monkey_dust/world/kbi1.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#ifdef MONKEY_DUST_EDITOR
+#include "editor_screenshot.h"
+#endif
+
+extern bool  g_terrain_lod;
+extern int   g_terrain_lod_mode, g_terrain_lod_plugin_ramp, g_terrain_lod_patch;
+extern float g_terrain_lod_near_px, g_terrain_lod_far_px, g_terrain_lod_near_dist, g_terrain_lod_far_dist;
+
+namespace onepass {
+namespace {
+
+struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
+
+struct State {
+    GpuPipeline terrain, hub, sky, copy;
+    md::BiomeLayerArrays arrays;
+    const md::BiomeLayerSet* ground = nullptr;
+    float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
+    GpuTexture blend;
+    SDL_GPUTexture* depth = nullptr;
+    SDL_GPUTexture* noise = nullptr;
+    SDL_GPUSampler* nearest = nullptr;
+    int dw = 0, dh = 0;
+    bool init = false, ground_tried = false;
+    double cpu_ms = 0.0;
+    int frames = 0;
+};
+State g;
+
+int Rung() {
+    static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(8, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
+    return r;
+}
+
+int Layers() {
+    static const int n = getenv("MD_ONEPASS_LAYERS") && atoi(getenv("MD_ONEPASS_LAYERS")) == 1 ? 1 : 3;
+    return n;
+}
+
+void InitPipelines(SDL_GPUDevice* dev) {
+    GpuPipeline::Desc t;
+    t.layout.count = 0;
+    t.raster.depth_test = true; t.raster.depth_write = true; t.raster.cull_back = false;
+    t.has_depth_target = true;
+    t.vert_uniform_bufs = 1; t.vert_samplers = 5;
+    t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "shaders/onepass_terrain.frag";
+    t.frag_uniform_bufs = 1; t.frag_samplers = 3;
+    if (!g.terrain.Create(t)) fprintf(stderr, "[onepass] ERROR terrain pipeline\n");
+
+    GpuPipeline::Desc h;
+    h.vert_path = "shaders/onepass_hub.vert"; h.frag_path = "shaders/onepass_hub.frag";
+    h.layout.count = 4; h.layout.stride = 36;
+    h.layout.attribs[0] = { 0, 0, GpuAttribFmt::F3 }; h.layout.attribs[1] = { 1, 12, GpuAttribFmt::F3 };
+    h.layout.attribs[2] = { 2, 24, GpuAttribFmt::F2 }; h.layout.attribs[3] = { 3, 32, GpuAttribFmt::F1 };
+    h.layout.inst_count = 2; h.layout.inst_stride = 32;
+    h.layout.inst_attribs[0] = { 4, 0, GpuAttribFmt::F4 }; h.layout.inst_attribs[1] = { 5, 16, GpuAttribFmt::F4 };
+    h.raster.depth_test = true; h.raster.depth_write = true; h.raster.cull_back = false;
+    h.has_depth_target = true;
+    h.vert_uniform_bufs = 1; h.frag_uniform_bufs = 1; h.frag_samplers = 3;
+    if (!g.hub.Create(h)) fprintf(stderr, "[onepass] ERROR building pipeline\n");
+
+    GpuPipeline::Desc s;
+    s.layout.count = 0;
+    s.raster.depth_test = true; s.raster.depth_write = false; s.raster.cull_back = false;
+    s.has_depth_target = true;
+    s.vert_path = "shaders/onepass_fs.vert"; s.frag_path = "shaders/onepass_sky.frag";
+    if (!g.sky.Create(s)) fprintf(stderr, "[onepass] ERROR sky pipeline\n");
+    s.raster.depth_test = false; s.frag_path = "shaders/onepass_copy.frag"; s.frag_samplers = 1;
+    if (!g.copy.Create(s)) fprintf(stderr, "[onepass] ERROR copy pipeline\n");
+
+    SDL_GPUSamplerCreateInfo si{};
+    g.nearest = SDL_CreateGPUSampler(dev, &si);
+}
+
+// the rung-1 source: a screen-size RGBA8 texture of noise (an uploaded pattern does not compress)
+void InitNoise(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd) {
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D; ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER; ti.width = 1920; ti.height = 1080; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+    g.noise = SDL_CreateGPUTexture(dev, &ti);
+    SDL_GPUTransferBufferCreateInfo bi{};
+    bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD; bi.size = 1920u * 1080u * 4u;
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &bi);
+    if (!g.noise || !tb) { fprintf(stderr, "[onepass] ERROR noise texture\n"); return; }
+    if (uint32_t* p = static_cast<uint32_t*>(SDL_MapGPUTransferBuffer(dev, tb, false))) {
+        uint32_t x = 0x12345678u;
+        for (int i = 0; i < 1920 * 1080; ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; p[i] = x | 0xFF000000u; }
+        SDL_UnmapGPUTransferBuffer(dev, tb);
+    }
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src{}; src.transfer_buffer = tb;
+    SDL_GPUTextureRegion dst{}; dst.texture = g.noise; dst.w = 1920; dst.h = 1080; dst.d = 1;
+    SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    SDL_EndGPUCopyPass(cp);
+    SDL_ReleaseGPUTransferBuffer(dev, tb);
+}
+
+// the ground layer arrays of the biome under the camera (one biome for the whole view)
+void LoadGround(float abs_x, float abs_z) {
+    g.ground_tried = true;
+    const std::string dir = BiomeRegistry::ResolveKenshiDir();
+    md::Kbi1 kbi;
+    md::fcs::Install inst(dir); md::fcs::LoadOrder order; md::fcs::Error err; md::fcs::GameDataContainer gd;
+    if (dir.empty() || !kbi.Load(dir + "/data/newland/land/blendinfo.dat") || !inst.LoadOrderFor(order, err) || !gd.Load(order, err)) {
+        fprintf(stderr, "[onepass] ERROR no ground data\n");
+        return;
+    }
+    const float cx = (abs_x - 14745.6f) * 10.f, cz = (abs_z - 14745.6f) * 10.f;
+    const md::PatchBiomes pb = kbi.Query(cx, cz, cx, cz);
+    for (const md::fcs::GameData* rec : gd.OfType(md::fcs::ITEM_BIOMES)) {
+        md::fcs::Record r; r.kind = rec->kind; r.name = rec->name;
+        for (const auto& kv : rec->floats) r.floats.emplace_back(kv.first, kv.second);
+        for (const auto& kv : rec->ints) r.ints.emplace_back(kv.first, kv.second);
+        int raw = 0; bool has = false;
+        for (const auto& kv : r.ints) if (kv.first == "index") { raw = kv.second; has = true; }
+        if (!has || pb.count < 1 || raw != pb.ids[0]) continue;
+        const md::GroundPack p = md::PackGroundBiome(r);
+        g.tile[0] = p.scalesB[0]; g.tile[1] = p.scalesB[1]; g.tile[2] = p.scalesA[2]; g.tile[3] = p.scalesA[3];
+        g.slope_tile[0] = p.scalesA[0]; g.slope_tile[1] = p.scalesA[1];
+        if (!g.blend.InitFromFile((dir + "/data/newland/land/blendmap.png").c_str())) { fprintf(stderr, "[onepass] ERROR no blend map\n"); return; }
+        const BiomeDef& d = BiomeRegistry::Get().ForColor((uint8_t)(raw >> 16), (uint8_t)(raw >> 8), (uint8_t)raw);
+        g.arrays.SetBudgetBytes(512ull << 20);
+        if (d.biome_id >= 0) g.ground = g.arrays.Acquire(d.biome_id, 0);
+        fprintf(stderr, "[onepass] ground biome '%s' (registry %d) tiling base %.3f %.3f cliff %.3f %.3f: %s\n", rec->name.c_str(), d.biome_id,
+                g.tile[0], g.tile[1], g.tile[2], g.tile[3], g.ground ? "loaded" : "FAILED");
+        return;
+    }
+    fprintf(stderr, "[onepass] ERROR no BIOMES record for the camera position\n");
+}
+
+// the frame's terrain nodes: the selection of the normal path (npc_render_frame_prep.cpp), without its ground slots; front_to_back = its MD_LOD_SORT order
+int SelectNodes(md::TerrainLodNode* out, int max_out, float viewport_px, bool front_to_back) {
+    SceneRender& sr = SceneRender::Get();
+    sr.terrain_quadtree_renderer_.SetLodPatch(g_terrain_lod_patch);
+    if (!g_terrain_lod || !sr.terrain_quadtree_renderer_.RequestLod(sr.terrain_granite_hmap)) return 0;
+    md::TerrainLodParams lp;
+    lp.plugin_ramp = g_terrain_lod_plugin_ramp != 0;
+    lp.near_px = g_terrain_lod_near_px; lp.far_px = g_terrain_lod_far_px;
+    lp.near_dist = g_terrain_lod_near_dist; lp.far_dist = g_terrain_lod_far_dist;
+    lp.max_render_distance = md::ViewFarClipM();
+    lp.viewport_px = viewport_px;
+    if (md::GroundLiveDriver::Wanted()) { const char* e = getenv("MD_GROUND_LIVE_MINL"); lp.min_level = e ? atoi(e) : 5; }
+    int n = sr.terrain_quadtree_renderer_.SelectLod(sr.granite_abs_cam_, sr.terrain_frustum_planes_, lp, out, max_out);
+    if (g_terrain_lod_mode == 1) n = md::RestrictLodNodes(out, n, max_out, g_terrain_lod_patch == 64 ? 3 : 2);
+    n = md::HorizonCullFilter(sr.granite_abs_cam_, out, n);
+    if (front_to_back) {
+        const float cx = sr.granite_abs_cam_[0], cz = sr.granite_abs_cam_[2];
+        auto key = [cx, cz](const md::TerrainLodNode& p) { const float x = p.origin_x + 0.5f * p.size - cx, z = p.origin_z + 0.5f * p.size - cz; return x * x + z * z; };
+        std::stable_sort(out, out + n, [&](const md::TerrainLodNode& a, const md::TerrainLodNode& b) { return key(a) < key(b); });
+    }
+    return n;
+}
+
+void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const Vec3& eye, int count) {
+    SceneRender& sr = SceneRender::Get();
+    if (count <= 0) return;
+    // the renderer binds its vertex samplers and uniforms; the pipeline is then replaced by this pass's one
+    sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, vp, eye.x, eye.y, eye.z);
+    SDL_BindGPUGraphicsPipeline(rp, g.terrain.SDLPipeline());
+    SDL_GPUTextureSamplerBinding s[3] = { { g.ground->diffuse.SDLTexture(), g.ground->diffuse.SDLSampler() },
+                                          { g.ground->normal.SDLTexture(), g.ground->normal.SDLSampler() },
+                                          { g.blend.SDLTexture(), g.blend.SDLSampler() } };
+    SDL_BindGPUFragmentSamplers(rp, 0, s, 3);
+    sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
+}
+
+}   // namespace
+
+bool Enabled() {
+    static const bool on = getenv("MD_ONEPASS") && getenv("MD_ONEPASS")[0] == '1';
+    return on;
+}
+
+void RenderFrame(const MdCamera& cam, float aspect) {
+    md::GpuDevice& dev = md::GpuDevice::Get();
+    SceneRender& sr = SceneRender::Get();
+    dev.BeginFrame();
+    dev.AdvanceFrameSlot();
+    const auto t0 = std::chrono::steady_clock::now();
+    SDL_GPUCommandBuffer* cmd = dev.AcquireCommandBuffer();
+    if (!cmd) return;
+    const int rung = Rung();
+    if (!g.init) {
+        g.init = true;
+        InitPipelines(dev.SDLDevice());
+        InitNoise(dev.SDLDevice(), cmd);
+        HubSpike::SetInstanced(true);
+        HubSpike::SetOcclusion(false);
+        HubSpike::SetOverride(&g.hub);
+        fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", rung, Layers());
+    }
+
+    sr.UpdateGraniteTerrain(cmd, cam, aspect);
+    const MdCamera abs_cam = sr.GraniteAbsCam(cam);
+    const Mat4 vp = abs_cam.ViewProjMatrix(aspect);
+    TownBuildings::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
+    if (!g.ground_tried) LoadGround(abs_cam.pos.x, abs_cam.pos.z);
+
+    int nodes = 0;
+    if (rung >= 2 && g.ground) {
+        static md::TerrainLodNode lod[md::TerrainLodTree::kMaxNodes];
+        nodes = SelectNodes(lod, md::TerrainLodTree::kMaxNodes, (float)window_get_height(), rung >= 3);
+        if (nodes > 0) {
+            SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+            sr.terrain_quadtree_renderer_.UploadLodNodes(dev.SDLDevice(), cp, lod, nodes, sr.granite_abs_cam_[0], sr.granite_abs_cam_[2]);
+            SDL_EndGPUCopyPass(cp);
+            sr.terrain_quadtree_renderer_.BakeLodNormals(cmd, sr.terrain_granite_hmap);
+        }
+    }
+
+    uint32_t w = 0, h = 0;
+    SDL_GPUTexture* sc = dev.AcquireSwapchainTexture(cmd, &w, &h);
+    if (!sc) { dev.SubmitFrame(cmd); return; }
+    if ((int)w != g.dw || (int)h != g.dh) {
+        if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
+        SDL_GPUTextureCreateInfo di{};
+        di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+        di.width = w; di.height = h; di.layer_count_or_depth = 1; di.num_levels = 1;
+        g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
+        g.dw = (int)w; g.dh = (int)h;
+        fprintf(stderr, "[onepass] target %ux%u\n", w, h);
+    }
+
+    SDL_GPUColorTargetInfo ct{};
+    ct.texture = sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
+    ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
+    SDL_GPUDepthStencilTargetInfo dt{};
+    dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+
+    const LightSystem& ls = LightSystem::Get();
+    const FragU u = { { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, (float)rung },
+                      { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f },
+                      { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f },
+                      { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z, 0.f },
+                      { g.tile[0], g.tile[1], g.tile[2], g.tile[3] },
+                      { g.slope_tile[0], g.slope_tile[1], (float)Layers(), 0.f } };
+    SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
+
+    if (rung == 1) {
+        SDL_BindGPUGraphicsPipeline(rp, g.copy.SDLPipeline());
+        SDL_GPUTextureSamplerBinding s{ g.noise, g.nearest };
+        SDL_BindGPUFragmentSamplers(rp, 0, &s, 1);
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+    } else if (rung >= 2) {
+        const float sun[8] = {};
+        auto buildings = [&]() { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
+        if (rung >= 3) buildings();
+        DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
+        if (rung == 2) buildings();
+        if (rung >= 8) {
+            SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
+            SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        }
+    }
+    SDL_EndGPURenderPass(rp);
+
+    g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (++g.frames % 100 == 0) {
+        const TownBuildings::Stats& ts = TownBuildings::Get().stats();
+        fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles);
+        g.cpu_ms = 0.0;
+    }
+
+#ifdef MONKEY_DUST_EDITOR
+    char path[256];
+    if (EditorScreenshot_ConsumePending(path, sizeof(path))) {
+        EditorScreenshot_CaptureAndSubmit(dev.SDLDevice(), cmd, sc, w, h, SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()), path);
+        return;
+    }
+#endif
+    dev.SubmitFrame(cmd);
+}
+
+}   // namespace onepass

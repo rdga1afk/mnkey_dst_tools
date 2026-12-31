@@ -459,7 +459,7 @@ void HubSpike::Draw(
                 if (vis && fr) for (int p = 0; p < 4; ++p) if (pn[p][0] * tl.cx + pn[p][1] * tl.cy + pn[p][2] * tl.cz + pn[p][3] < -tl.rad) { vis = false; break; }
                 if (vis && hz.valid && HzbPass::Occluded(hz, tl.cx, tl.cy, tl.cz, tl.rad + infl)) { vis = false; s.occluded += tl.count; }
                 if (!vis) { emit(); continue; }
-                if (!begun) { b.r.BeginInstanced(rp, cmd, variant_ == 1 ? pipe_flat : variant_ == 2 ? pipe_depth : variant_ == 3 ? pipe_depth_alpha : pipe, b.inst, vp16, sun32, variant_ == 0 || variant_ == 3, variant_ == 0); begun = true; }
+                if (!begun) { b.r.BeginInstanced(rp, cmd, override_ ? *override_ : variant_ == 1 ? pipe_flat : variant_ == 2 ? pipe_depth : variant_ == 3 ? pipe_depth_alpha : pipe, b.inst, vp16, sun32, override_ != nullptr || variant_ == 0 || variant_ == 3, !override_ && variant_ == 0); begun = true; }
                 if (run_count > 0 && run_first + run_count == tl.first) run_count += tl.count; else { emit(); run_first = tl.first; run_count = tl.count; }
             }
             emit();

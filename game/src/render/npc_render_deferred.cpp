@@ -5,6 +5,7 @@
 #include "town_buildings.h"
 #include "town_foliage.h"
 #include "npc_render_internal.h"
+#include "onepass.h"
 #include "dynres3.h"
 #include "../bugcap.h"
 #include "gbuf_check.h"
@@ -218,6 +219,7 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                             float cam_az,
                             float logic_accum) {
     g_frame_dt_s = dt;
+    if (onepass::Enabled()) { onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height()); return; }   // DE-395: the measuring one-pass renderer (MD_ONEPASS=1, default off)
     if (md::HeatHazePass::Wanted()) md::HeatHazePass::Get().Tick(SkyClouds::WeatherHaze(), -LightSystem::Get().sun_dir.y, SkyClouds::ClockHours());   // DE-338: once per frame, before the first UpscaleActive(); sunDirection.y = to the sun
     if (DynResActive()) {   // #182: linear speed (m/s) and turn rate (deg/s) of the camera, two thresholds (move / stand), N frames down and M frames up
         static Vec3 pp_{}, pt_{}; static bool have_ = false;
