@@ -88,26 +88,68 @@ int FindTile(int c, const md::TerrainLodNode& n) {
     return -1;
 }
 
-// the node's mesh from above into its layer: the vertex program's inputs are exactly the live ones (same heights, normals, stitching)
-void BakeTile(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode& n, int instance, const md::GroundLiveGroup& grp, const TileClass& t, int layer, bool cliff) {
+// the node's mesh from above into rows [y0, y1) of one mip of its layer: the vertex program's inputs are exactly the live ones (same heights, normals, stitching)
+bool BakeRows(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode& n, int instance, const md::GroundLiveGroup& grp, const TileClass& t, int layer, bool cliff, int l, int y0, int y1) {
     SceneRender& sr = SceneRender::Get();
-    if (grp.biome_count < 1 || grp.biome_count > 4) return;
+    if (grp.biome_count < 1 || grp.biome_count > 4) return false;
     // column-major: x over the node -> -1..1, z over the node -> 1..-1 (row 0 = the z minimum), depth constant
     float top[16] = {};
     top[0] = 2.f / n.size; top[12] = -2.f * n.origin_x / n.size - 1.f; top[9] = -2.f / n.size; top[13] = 2.f * n.origin_z / n.size + 1.f; top[14] = 0.5f; top[15] = 1.f;
-    for (int l = 0; l < t.levels; ++l) {   // every mip is baked by the program itself at its own texel density
-        SDL_GPUColorTargetInfo ct[2] = {};
-        ct[0].texture = t.albedo; ct[1].texture = t.normal;
-        for (auto& c : ct) { c.layer_or_depth_plane = (Uint32)layer; c.mip_level = (Uint32)l; c.load_op = SDL_GPU_LOADOP_DONT_CARE; c.store_op = SDL_GPU_STOREOP_STORE; }
-        SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, ct, 2, nullptr);
-        if (!rp) return;
-        sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, top, sr.granite_abs_cam_[0], sr.granite_abs_cam_[1], sr.granite_abs_cam_[2]);
-        SDL_BindGPUGraphicsPipeline(rp, (cliff ? g.tile_bake_nc : g.tile_bake)[grp.biome_count - 1].SDLPipeline());
-        md::GroundLiveDriver::Get().Pass().OnePassBakeBind(rp, cmd, g.gf, grp, t.side >> l, cliff);
-        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);   // binds the index buffer; node 0 falls outside this tile's square unless it is the node
-        if (instance > 0) SDL_DrawGPUIndexedPrimitives(rp, (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3, 1, 0, 0, (Uint32)instance);
-        SDL_EndGPURenderPass(rp);
+    const int side = t.side >> l;   // every mip is baked by the program itself at its own texel density
+    SDL_GPUColorTargetInfo ct[2] = {};
+    ct[0].texture = t.albedo; ct[1].texture = t.normal;
+    for (auto& c : ct) { c.layer_or_depth_plane = (Uint32)layer; c.mip_level = (Uint32)l; c.load_op = y0 == 0 && y1 == side ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD; c.store_op = SDL_GPU_STOREOP_STORE; }
+    SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, ct, 2, nullptr);
+    if (!rp) return false;
+    sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, top, sr.granite_abs_cam_[0], sr.granite_abs_cam_[1], sr.granite_abs_cam_[2]);
+    SDL_BindGPUGraphicsPipeline(rp, (cliff ? g.tile_bake_nc : g.tile_bake)[grp.biome_count - 1].SDLPipeline());
+    md::GroundLiveDriver::Get().Pass().OnePassBakeBind(rp, cmd, g.gf, grp, side, cliff);
+    const SDL_Rect rows = { 0, y0, side, y1 - y0 };
+    SDL_SetGPUScissor(rp, &rows);
+    sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);   // binds the index buffer; node 0 falls outside this tile's square unless it is the node
+    if (instance > 0) SDL_DrawGPUIndexedPrimitives(rp, (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3, 1, 0, 0, (Uint32)instance);
+    SDL_EndGPURenderPass(rp);
+    return true;
+}
+
+void BakeTile(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode& n, int instance, const md::GroundLiveGroup& grp, const TileClass& t, int layer, bool cliff) {
+    for (int l = 0; l < t.levels; ++l) BakeRows(cmd, n, instance, grp, t, layer, cliff, l, 0, t.side >> l);
+}
+
+// a tile that costs more than one frame's budget: baked in rows over several frames; the node keeps its old tile until the last row
+struct StripJob { bool active, cliff; int cls, layer, level, row; float ox, oz, size; };
+StripJob g_job = {};
+
+// texels of a whole tile with its mips
+float TileTexels(int side) { return (float)side * (float)side * 1.34f; }
+
+// false: the node is no longer drawn (or its biomes are loading) and the job is dropped
+bool ContinueStrips(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, int count, float& credit) {
+    int i = 0, k = 0, first = 0;
+    for (; i < count; ++i) {
+        while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
+        if (nodes[i].origin_x == g_job.ox && nodes[i].origin_z == g_job.oz && nodes[i].size == g_job.size) break;
     }
+    if (i == count || g.group_pending[k]) return false;
+    const TileClass& t = g_tc[g_job.cls];
+    // MD_ONEPASS_NOSTRIPS (measurement): the same layers in the same order, each tile whole in one frame
+    static const bool whole = getenv("MD_ONEPASS_NOSTRIPS") != nullptr;
+    while (g_job.level < t.levels && (whole || credit > 0.f)) {
+        const int side = t.side >> g_job.level;
+        // in multiples of four rows: the 2x2 fragment quads stay whole
+        const int rows = whole ? side - g_job.row : std::min(side - g_job.row, std::max(4, ((int)(credit / (float)side) / 4) * 4));
+        if (!BakeRows(cmd, nodes[i], i, g.groups[k], t, g_job.layer, g_job.cliff, g_job.level, g_job.row, g_job.row + rows)) return false;
+        credit -= (float)side * (float)rows;
+        g_job.row += rows;
+        if (g_job.row >= side) { g_job.row = 0; ++g_job.level; }
+    }
+    if (g_job.level >= t.levels) {
+        g_slot[g_job.cls][g_job.layer] = { g_job.ox, g_job.oz, g_job.size, g_tile_frame };
+        g_job.active = false;
+        ++g_baked;
+        g_node_tile[i].cls = (uint8_t)g_job.cls; g_node_tile[i].layer = (uint16_t)g_job.layer; g_node_tile[i].live = false; g_node_tile[i].coarse = false;
+    }
+    return true;
 }
 
 void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, int count, const float cam[3]) {
@@ -132,6 +174,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     const float hmv[4] = { hm.HeightMin(), hm.HeightMax(), hm.WorldExtent(), (float)hm.Resolution() };
     ++g_tile_frame;
     g_extra_mtex = 0.0;
+    if (g_job.active) g_slot[g_job.cls][g_job.layer].frame = g_tile_frame;   // the layer being filled is not to be taken
     // bake budget in million texels a frame (all mips), 0 = bake everything wanted at once
     static const float budget = getenv("MD_ONEPASS_BUDGET") ? (float)atof(getenv("MD_ONEPASS_BUDGET")) * 1e6f : 0.f;
     static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
@@ -168,15 +211,20 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     // the budget is an average: a tile bigger than it is baked whole and the frames after it pay it off
     static float credit = 0.f;
     credit = std::min(credit + budget, budget);
-    float spent = 0.f;
+    // missing tiles: whole, never bigger than a frame's budget (an upgrade by rows follows)
+    int fit = 4;
+    while (budget > 0.f && fit > 0 && TileTexels(g_tc[fit].side) > budget) --fit;
     for (int w = 0; w < nwant; ++w) {
         const int i = want_list[w].node;
         const md::TerrainLodNode& n = nodes[i];
         const bool missing = g_node_tile[i].live;
         // the first version of a missing tile is one size smaller: a quarter of the cost, sharpened later
-        const int c = budget > 0.f && missing && want_list[w].cls > 0 ? want_list[w].cls - 1 : want_list[w].cls;
+        int c = budget > 0.f && missing && want_list[w].cls > 0 ? want_list[w].cls - 1 : want_list[w].cls;
+        if (missing) c = std::min(c, fit);
         if (budget > 0.f && credit <= 0.f) break;
         if (stop_after && g_tile_frame > stop_after) break;
+        const bool by_rows = budget > 0.f && !missing && c > fit;
+        if (by_rows && g_job.active) continue;   // one at a time
         // the wanted class, else the nearest one with a free or stale layer (never one drawn this frame)
         int layer = -1, got = c;
         const int order[9] = { c, c - 1, c + 1, c - 2, c + 2, c - 3, c + 3, c - 4, c + 4 };
@@ -184,6 +232,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
             const int cl = order[o];
             if (cl < 0 || cl > 4) continue;
             if (!missing && cl <= g_node_tile[i].cls) continue;   // an upgrade has to be bigger than what it has
+            if (missing && cl > fit) continue;
             TileClass& t = g_tc[cl];
             if (t.used < t.cap) { layer = t.used++; got = cl; break; }
             int old = 0; for (int j = 1; j < t.cap; ++j) if (g_slot[cl][j].frame < g_slot[cl][old].frame) old = j;
@@ -191,13 +240,19 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         }
         if (layer < 0) continue;
         TileClass& t = g_tc[got];
+        if (by_rows && TileTexels(t.side) > budget) {
+            g_slot[got][layer] = { n.origin_x, n.origin_z, -1.f, g_tile_frame };   // reserved: not found until complete
+            g_job = { true, g_node_tile[i].cliff, got, layer, 0, 0, n.origin_x, n.origin_z, n.size };
+            continue;
+        }
         g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, g_tile_frame };
         BakeTile(cmd, n, i, g.groups[want_list[w].group], t, layer, g_node_tile[i].cliff);
         ++g_baked;
-        spent += (float)t.side * (float)t.side * 1.34f;
-        credit -= (float)t.side * (float)t.side * 1.34f;
+        credit -= TileTexels(t.side);
         g_node_tile[i].cls = (uint8_t)got; g_node_tile[i].layer = (uint16_t)layer; g_node_tile[i].live = false; g_node_tile[i].coarse = got < want_list[w].cls;
     }
+    // what the missing tiles left of this frame's budget goes to the tile being filled by rows
+    if (g_job.active && credit > 0.f && !(stop_after && g_tile_frame > stop_after) && !ContinueStrips(cmd, nodes, count, credit)) g_job.active = false;
     // share of the ground drawn by the material program for lack of a tile: by node area over distance squared (an estimate, not counted pixels)
     float area_all = 0.f, area_live = 0.f;
     for (int i = 0; i < count; ++i) {
