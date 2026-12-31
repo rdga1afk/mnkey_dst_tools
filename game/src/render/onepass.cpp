@@ -1,4 +1,5 @@
 #include "onepass.h"
+#include "cmaa2_pass.h"
 #include "grass_pass.h"
 #include "hub_spike.h"
 #include "town_foliage.h"
@@ -311,6 +312,7 @@ void PrintCover(SDL_GPUDevice* dev) {
 }
 
 // A1 switches: MD_ONEPASS_PREPASS=1 lays the ground depth first and shades with depth EQUAL; MD_ONEPASS_COUNT=1 replaces the ground shading by the fragment counter
+bool AntiAlias() { static const bool v = getenv("MD_ONEPASS_AA") != nullptr; return v; }
 bool Prepass() { static const bool on = getenv("MD_ONEPASS_PREPASS") != nullptr; return on; }
 bool CountMode() { static const bool on = getenv("MD_ONEPASS_COUNT") != nullptr; return on; }
 void GroundDepthState(GpuPipeline::Desc& t) {
@@ -769,7 +771,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         if (g.color) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.color);
         g.color = nullptr;
-        if (scale < 1.f) {
+        if (scale < 1.f || AntiAlias()) {
             di.format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             g.color = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         }
@@ -817,7 +819,13 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         }
     }
     SDL_EndGPURenderPass(rp);
-    if (g.color) {
+    bool resolved = false;
+    if (g.color && AntiAlias() && scale >= 1.f && sc) {   // R16: the chain's CMAA 2 on the single target
+        static Cmaa2Pass cmaa;
+        static const bool ok = cmaa.Init();
+        resolved = ok && cmaa.Apply(cmd, g.color, g.dw, g.dh, sc);
+    }
+    if (g.color && !resolved) {
         SDL_GPUBlitInfo bi{};
         bi.source.texture = g.color; bi.source.w = (Uint32)g.dw; bi.source.h = (Uint32)g.dh;
         bi.destination.texture = sc; bi.destination.w = w; bi.destination.h = h;
