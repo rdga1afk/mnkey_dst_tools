@@ -78,6 +78,7 @@ uint32_t g_tile_frame = 0;
 const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
 int g_baked = 0;
 long g_stat_live = 0, g_stat_coarse = 0, g_stat_want[5] = {};
+double g_stat_live_area = 0.0;
 
 int FindTile(int c, const md::TerrainLodNode& n) {
     for (int i = 0; i < g_tc[c].used; ++i) if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size) return i;
@@ -161,13 +162,17 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         if (!have || coarse) want_list[nwant++] = { (have ? 0.f : 1e7f) + want, i, k, c };
     }
     std::sort(want_list, want_list + nwant, [](const Want& a, const Want& b) { return a.pri > b.pri; });
+    // the budget is an average: a tile bigger than it is baked whole and the frames after it pay it off
+    static float credit = 0.f;
+    credit = std::min(credit + budget, budget);
     float spent = 0.f;
     for (int w = 0; w < nwant; ++w) {
-        const int i = want_list[w].node, c = want_list[w].cls;
+        const int i = want_list[w].node;
         const md::TerrainLodNode& n = nodes[i];
         const bool missing = g_node_tile[i].live;
-        const float cost = (float)g_tc[c].side * (float)g_tc[c].side * 1.34f;
-        if (budget > 0.f && spent > 0.f && spent + cost > budget) continue;   // a smaller request further down may still fit
+        // the first version of a missing tile is one size smaller: a quarter of the cost, sharpened later
+        const int c = budget > 0.f && missing && want_list[w].cls > 0 ? want_list[w].cls - 1 : want_list[w].cls;
+        if (budget > 0.f && credit <= 0.f) break;
         if (stop_after && g_tile_frame > stop_after) break;
         // the wanted class, else the nearest one with a free or stale layer (never one drawn this frame)
         int layer = -1, got = c;
@@ -187,14 +192,25 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         BakeTile(cmd, n, i, g.groups[want_list[w].group], t, layer, g_node_tile[i].cliff);
         ++g_baked;
         spent += (float)t.side * (float)t.side * 1.34f;
-        g_node_tile[i].cls = (uint8_t)got; g_node_tile[i].layer = (uint16_t)layer; g_node_tile[i].live = false; g_node_tile[i].coarse = got < c;
+        credit -= (float)t.side * (float)t.side * 1.34f;
+        g_node_tile[i].cls = (uint8_t)got; g_node_tile[i].layer = (uint16_t)layer; g_node_tile[i].live = false; g_node_tile[i].coarse = got < want_list[w].cls;
     }
+    // share of the ground drawn by the material program for lack of a tile: by node area over distance squared (an estimate, not counted pixels)
+    float area_all = 0.f, area_live = 0.f;
+    for (int i = 0; i < count; ++i) {
+        const md::TerrainLodNode& n = nodes[i];
+        const float dx = std::max({ n.origin_x - cam[0], cam[0] - (n.origin_x + n.size), 0.f }), dz = std::max({ n.origin_z - cam[2], cam[2] - (n.origin_z + n.size), 0.f }), dy = std::max({ n.y_min - cam[1], cam[1] - n.y_max, 0.f });
+        const float a = n.size * n.size / std::max(dx * dx + dy * dy + dz * dz, 100.f);
+        area_all += a; if (g_node_tile[i].live) area_live += a;
+    }
+    g_stat_live_area += area_all > 0.f ? area_live / area_all : 0.f;
     int frame_live = 0;
     for (int i = 0; i < count; ++i) { frame_live += g_node_tile[i].live; g_stat_coarse += g_node_tile[i].coarse; }
     g_stat_live += frame_live;
     static bool filled = false;   // from an empty cache (start or teleport): frames until every node has a tile
-    if (!filled && count > 0 && spent == 0.f) { filled = true; fprintf(stderr, "[onepass] every node has a tile after %u frames\n", g_tile_frame); }
+    if (!filled && count > 0 && frame_live == 0) { filled = true; fprintf(stderr, "[onepass] every node has a tile after %u frames\n", g_tile_frame); }
     if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] nodes a frame without a tile %.1f, coarse %.1f\n", g_stat_live / 100.0, g_stat_coarse / 100.0); g_stat_live = g_stat_coarse = 0;
+        fprintf(stderr, "[onepass] live ground share by area %.2f%%\n", g_stat_live_area); g_stat_live_area = 0.0;   // sum of 100 frames' fractions = the mean in percent
         fprintf(stderr, "[onepass] wanted a frame by side 64..1024: %.0f %.0f %.0f %.0f %.0f\n", g_stat_want[0] / 100.0, g_stat_want[1] / 100.0, g_stat_want[2] / 100.0, g_stat_want[3] / 100.0, g_stat_want[4] / 100.0); for (long& v : g_stat_want) v = 0;
         fprintf(stderr, "[onepass] extra %.1f M texels; tiles baked %d, held %d %d %d %d %d\n", g_extra_mtex, g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
 }
