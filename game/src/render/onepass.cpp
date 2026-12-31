@@ -374,6 +374,22 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     if (rung >= 2 && g.ground) {
         static md::TerrainLodNode lod[md::TerrainLodTree::kMaxNodes];
         nodes = SelectNodes(lod, md::TerrainLodTree::kMaxNodes, (float)window_get_height(), rung >= 3);
+        if (nodes > 0 && getenv("MD_ONEPASS_TILESTAT") && g.frames % 100 == 0) {
+            // DE-395 D1 sizing: what per-node ground tiles would hold. Side = node size / pixel footprint at the node's nearest point (1080 lines, 60 deg), next power of two, >= 32.
+            double mtex = 0.0, mtex_cap[3] = {};
+            int live[3] = {}, by[12] = {};
+            for (int i = 0; i < nodes; ++i) {
+                const float dx = std::max({ lod[i].origin_x - sr.granite_abs_cam_[0], sr.granite_abs_cam_[0] - (lod[i].origin_x + lod[i].size), 0.f });
+                const float dz = std::max({ lod[i].origin_z - sr.granite_abs_cam_[2], sr.granite_abs_cam_[2] - (lod[i].origin_z + lod[i].size), 0.f });
+                const float d = std::sqrt(dx * dx + dz * dz + 40.f * 40.f), want = lod[i].size / (d * 0.00107f);
+                int side = 32; while (side < want && side < 16384) side *= 2;
+                mtex += (double)side * side / 1e6;
+                for (int c = 0; c < 3; ++c) { const int cap = 256 << c; const int u = side < cap ? side : cap; mtex_cap[c] += (double)u * u / 1e6; if (side > cap) ++live[c]; }
+                int b = 0; while ((32 << b) < side && b < 11) ++b; ++by[b];
+            }
+            fprintf(stderr, "[onepass] tiles: nodes %d size %.0f..%.0f m, texels %.1f M uncapped; cap 256: %.1f M, %d nodes over; cap 512: %.1f M, %d over; cap 1024: %.1f M, %d over; sides 32..: %d %d %d %d %d %d %d %d %d %d\n",
+                    nodes, lod[0].size, lod[nodes - 1].size, mtex, mtex_cap[0], live[0], mtex_cap[1], live[1], mtex_cap[2], live[2], by[0], by[1], by[2], by[3], by[4], by[5], by[6], by[7], by[8], by[9]);
+        }
         if (nodes > 0) {
             static const bool one_group = getenv("MD_ONEPASS_ONEGROUP") != nullptr;   // comparison: every node with the camera's biome list
             if (rung >= 10 && g.install_state == 1) { if (!one_group) GroupNodes(dev.SDLDevice(), lod, nodes, sr.granite_abs_cam_); else { g.ngroups = 1; g.groups[0] = g.gg; g.group_count[0] = nodes; g.group_biomes_max = g.gg.biome_count; } }
