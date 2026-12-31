@@ -47,6 +47,7 @@ struct State {
     SDL_GPUTexture* noise = nullptr;
     SDL_GPUSampler* nearest = nullptr;
     int dw = 0, dh = 0;
+    SDL_GPUTexture* color = nullptr;   // MD_ONEPASS_SCALE < 1: the scene target, stretched to the swapchain
     bool init = false, ground_tried = false;
     double cpu_ms = 0.0;
     int frames = 0;
@@ -214,6 +215,7 @@ int SelectNodes(md::TerrainLodNode* out, int max_out, float viewport_px, bool fr
     md::TerrainLodParams lp;
     lp.plugin_ramp = g_terrain_lod_plugin_ramp != 0;
     lp.near_px = g_terrain_lod_near_px; lp.far_px = g_terrain_lod_far_px;
+    { static const float k = getenv("MD_ONEPASS_LODSCALE") ? (float)atof(getenv("MD_ONEPASS_LODSCALE")) : 1.f; lp.near_px *= k; lp.far_px *= k; }   // measurement: a coarser mesh, the same shading
     lp.near_dist = g_terrain_lod_near_dist; lp.far_dist = g_terrain_lod_far_dist;
     lp.max_render_distance = md::ViewFarClipM();
     lp.viewport_px = viewport_px;
@@ -390,18 +392,26 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait0).count();
     CountAcquire(sc != nullptr);
     if (!sc) { dev.SubmitFrame(cmd); return; }
-    if ((int)w != g.dw || (int)h != g.dh) {
+    static const float scale = [] { const char* e = getenv("MD_ONEPASS_SCALE"); const float v = e ? (float)atof(e) : 1.f; return v >= 0.5f && v < 1.f ? v : 1.f; }();
+    const uint32_t sw = scale < 1.f ? (uint32_t)(w * scale + 0.5f) : w, sh = scale < 1.f ? (uint32_t)(h * scale + 0.5f) : h;
+    if ((int)sw != g.dw || (int)sh != g.dh) {
         if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
         SDL_GPUTextureCreateInfo di{};
         di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (Cover() ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);
-        di.width = w; di.height = h; di.layer_count_or_depth = 1; di.num_levels = 1;
+        di.width = sw; di.height = sh; di.layer_count_or_depth = 1; di.num_levels = 1;
         g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
-        g.dw = (int)w; g.dh = (int)h;
-        fprintf(stderr, "[onepass] target %ux%u\n", w, h);
+        if (g.color) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.color);
+        g.color = nullptr;
+        if (scale < 1.f) {
+            di.format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            g.color = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
+        }
+        g.dw = (int)sw; g.dh = (int)sh;
+        fprintf(stderr, "[onepass] target %ux%u (swapchain %ux%u)\n", sw, sh, w, h);
     }
 
     SDL_GPUColorTargetInfo ct{};
-    ct.texture = sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
+    ct.texture = g.color ? g.color : sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
     if (CountMode()) ct.clear_color = { 0.f, 0.f, 0.f, 1.f };
     SDL_GPUDepthStencilTargetInfo dt{};
@@ -436,6 +446,13 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         }
     }
     SDL_EndGPURenderPass(rp);
+    if (g.color) {
+        SDL_GPUBlitInfo bi{};
+        bi.source.texture = g.color; bi.source.w = (Uint32)g.dw; bi.source.h = (Uint32)g.dh;
+        bi.destination.texture = sc; bi.destination.w = w; bi.destination.h = h;
+        bi.load_op = SDL_GPU_LOADOP_DONT_CARE; bi.filter = SDL_GPU_FILTER_LINEAR;
+        SDL_BlitGPUTexture(cmd, &bi);
+    }
 
     g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - wait_ms;
     if (++g.frames % 100 == 0) {
