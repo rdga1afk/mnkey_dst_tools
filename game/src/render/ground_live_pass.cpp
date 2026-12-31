@@ -305,13 +305,15 @@ void GroundLivePass::FillGroup(Variant& v, const GroundLiveFrame& f, const Groun
 
 const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int kind) {
     if (biomes < 1 || biomes > 4 || one_glue_.empty() || (kind && own_glue_.empty())) return nullptr;
-    const int at = biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : install_light ? 4 : 0);
+    const int at = biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : kind == 3 ? 16 : kind == 4 ? 20 : install_light ? 4 : 0);
     std::string& path = one_path_[at];
     if (!path.empty()) return path.c_str();
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
     if (install_light) defs += "#define GW_ONEPASS_LIGHT\n";
-    if (kind == 1) defs += "#define OWN_TILE\n";
-    if (kind == 2) defs += "#define OWN_BAKE\n";
+    if (kind == 1 || kind == 3) defs += "#define OWN_TILE\n";
+    if (kind == 3) defs += "#define OWN_CLIFFLIVE\n";
+    if (kind == 2 || kind == 4) defs += "#define OWN_BAKE\n";
+    if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
     const bool own = kind != 0 || (install_light && own_material && !own_glue_.empty());
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
@@ -328,10 +330,10 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
 }
 
 void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,
-                                 SDL_GPUTexture* tile_albedo, SDL_GPUTexture* tile_normal) {
+                                 SDL_GPUTexture* tile_albedo, SDL_GPUTexture* tile_normal, bool cliffs) {
     if (g.biome_count < 1 || g.biome_count > 4) return;
     const bool tiled = tile_albedo && tile_normal;
-    Variant& v = one_[g.biome_count - 1 + (tiled ? 8 : light ? 4 : 0)];
+    Variant& v = one_[g.biome_count - 1 + (tiled ? (cliffs ? 16 : 8) : light ? 4 : 0)];
     SDL_GPUTextureSamplerBinding tb[kTileSamplers];
     FillGroup(v, f, g, w, h, tb);
     for (int i = kSamplers; i < kOnePassSamplers; ++i) tb[i] = { f.interior, linear_ };
@@ -356,9 +358,9 @@ void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4],
     SDL_PushGPUFragmentUniformData(cmd, 1, u, sizeof(u));
 }
 
-void GroundLivePass::OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side) {
+void GroundLivePass::OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side, bool no_cliffs) {
     if (g.biome_count < 1 || g.biome_count > 4) return;
-    Variant& v = one_[g.biome_count - 1 + 12];
+    Variant& v = one_[g.biome_count - 1 + (no_cliffs ? 20 : 12)];
     SDL_GPUTextureSamplerBinding tb[kTileSamplers];
     FillGroup(v, f, g, side, side, tb);
     // a steep face stretches the texel along one axis: without anisotropy the layer's mip follows the long axis and blurs both

@@ -110,13 +110,13 @@ public:
     int Height() const { return th_; }
     // DE-395 R10 (one-pass renderer): the same original programs run on the terrain geometry itself, lit and written to one colour target. The shader for
     // 1..4 biomes is compiled on first use (returns the SPIR-V file of the cache), OnePassBind sets its uniforms and textures inside an open pass.
-    // kind 0: the material program; 1: the program that draws from a baked ground tile; 2: the program that bakes one (DE-395 D1, own program only)
+    // kind 0: the material program; 1: the program that draws from a baked ground tile; 2: the program that bakes one; 3: draws a steep node (tile plus live cliffs); 4: bakes a steep node's tile (no cliffs). DE-395 D1, own program only
     const char* OnePassShader(int biomes, bool install_light, int kind = 0);
     void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
-                     SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr);   // both set: the tile variant
+                     SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr, bool cliffs = false);   // cliffs: the steep-node tile variant of the group   // both set: the tile variant
     void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost = 1.f);   // boost: the extra tile size of a steep node   // after OnePassBind of the tile variant: the node's tile
     // textures and uniforms of the bake variant (kind 2): the caller draws the node's mesh from above into the tile's two targets
-    void OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side);
+    void OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side, bool no_cliffs = false);
     static constexpr int kOnePassSamplers = 15, kTileSamplers = 16;
     void SetPhase(int p) { phase_ = p; }   // measurement: shade one quad in eight (-1: all)
 private:
@@ -126,7 +126,7 @@ private:
         unsigned ub_size = 0;
     };
     SDL_GPUSampler* aniso_ = nullptr; SDL_GPUSampler* tile_aniso_ = nullptr; SDL_GPUSampler* tile_clamp_ = nullptr;   // the tile bake; a draw test
-    Variant one_[16]; std::string one_glue_, own_glue_, one_path_[16]; std::vector<std::string> one_deps_;
+    Variant one_[24]; std::string one_glue_, own_glue_, one_path_[24]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };
