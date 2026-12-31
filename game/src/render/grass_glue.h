@@ -36,11 +36,24 @@ void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COL
 }
 
 // DE-395 G1: the blades' depth alone, with the alpha test of grass_fs (threshold 0.6, the value the one pass passes to it).
-inline std::string DepthGlue() {
-    return R"(
+// G1b: with `mask` the test reads a one-channel copy of the alpha (built at load by MaskGlue)
+inline std::string DepthGlue(bool mask) {
+    return std::string(mask ? "#define MD_A r\n" : "#define MD_A a\n") + R"(
 sampler2D md_s0 : register(s0);
 // every stage input stays in use: the input-location compaction would otherwise move texCoord onto the colour's location
-void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0) { clip(tex2D(md_s0, texCoord).a - 0.6 + color.a * 1e-9); }
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0) { clip(tex2D(md_s0, texCoord).MD_A - 0.6 + color.a * 1e-9); }
+)";
+}
+
+// G1b: full-screen triangle and copy of one mip level's alpha into the mask
+inline std::string MaskVsGlue() {
+    return "void main(uint id : SV_VertexID, out float4 pos : SV_Position) { pos = float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n";
+}
+inline std::string MaskGlue() {
+    return R"(
+sampler2D md_s0 : register(s0);
+uniform float4 md_mip;   // 1 / width, 1 / height of the level, level
+float4 main(float4 p : SV_Position) : SV_Target0 { return tex2Dlod(md_s0, float4(p.xy * md_mip.xy, 0.0, md_mip.z)).aaaa; }
 )";
 }
 
