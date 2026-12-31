@@ -108,6 +108,11 @@ public:
     SDL_GPUTexture* DepthStencil() const { return ds_; }
     int Width() const { return tw_; }
     int Height() const { return th_; }
+    // DE-395 R10 (one-pass renderer): the same original programs run on the terrain geometry itself, lit and written to one colour target. The shader for
+    // 1..4 biomes is compiled on first use (returns the SPIR-V file of the cache), OnePassBind sets its uniforms and textures inside an open pass.
+    const char* OnePassShader(int biomes);
+    void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4]);
+    static constexpr int kOnePassSamplers = 14;
     void SetPhase(int p) { phase_ = p; }   // measurement: shade one quad in eight (-1: all)
 private:
     struct Variant {
@@ -115,6 +120,7 @@ private:
         std::vector<unsigned char> ub; std::vector<std::pair<std::string, std::pair<unsigned, unsigned>>> mem;   // name -> (offset, array stride)
         unsigned ub_size = 0;
     };
+    Variant one_[4]; std::string one_glue_, one_path_[4]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };

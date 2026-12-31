@@ -1,6 +1,14 @@
 // Ground live masked pass glue (ground step 2; ours, no formula of the original). The original vertex program turns a world position and normal into every input of the
 // original fragment entry; here both run per pixel in one fragment shader. gw_position / gw_normal come from the G-buffer decode (filled by the caller).
 #define TEXTURED
+#ifdef GW_ONEPASS   // DE-395 R10: the material's output goes to one colour target; its G-buffer writers keep rgb and normal (the includer takes a file once, so terrainfp4's own include is skipped)
+#include "@GB@"
+void gwAlbedo(inout GBuffer b, float3 rgb, float2 screenPos) { b.buf0 = float4(rgb, 1.0); }
+void gwSkip(inout GBuffer b, float value) {}
+#define writeAlbedo gwAlbedo
+#define writeMetalness gwSkip
+#define writeGloss gwSkip
+#endif
 #define main_vs ground_orig_vs
 #include "@VS@"
 #undef main_vs
@@ -53,6 +61,24 @@ uniform float4x4 gw_world;
 uniform float4 gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData;   // from the biome record / the map rectangles (re/re_/skyx/ground_packer.md)
 uniform float3 gw_cameraPos, gw_cameraDir;
 
+#ifdef GW_ONEPASS   // vertex inputs = tools/shaders/terrain_quadtree_batched_lod.vert; light, fog and tonemap = tools/shaders/onepass_common.glsl
+uniform float4 gw_camWsOne;   // camera position in metres
+uniform float4 gw_originM, gw_sun, gw_sunCol, gw_ambCol;   // gw_originM as in the engine branch; gw_sun.xyz: to the sun
+void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TEXCOORD1, float vY : TEXCOORD2, out float4 gwColour : SV_Target0)
+{
+    GBuffer buffer;
+    float4 gw_position4 = float4((vXZ.x - gw_originM.x) * gw_originM.w, vY * gw_originM.w, (vXZ.y - gw_originM.y) * gw_originM.w, 1.0), gw_normal4 = float4(normalize(vN), 0.0);
+    float4 oPos; float3 oNormal; float3 oWorld; float3 oTex0; float4 oTex1; float2 uvblend; float4 oTexV;
+    ground_orig_vs(float4(gw_position4.xyz, 1.0), gw_normal4.xyz.yzx, gw_normal4.xyz.yzx, oPos, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV,
+        gw_wvp, gw_world, 0.0, gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData, gw_cameraPos, gw_cameraDir);
+    ground_orig_fs(fragCoord, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV, buffer);
+    float3 n = buffer.buf1.rgb * 2.0 - 1.0;
+    float3 c = buffer.buf0.rgb * (gw_ambCol.rgb + gw_sunCol.rgb * max(dot(n, gw_sun.xyz), 0.0));
+    float3 p = float3(vXZ.x, vY, vXZ.y);
+    float f = 1.0 - exp(-length(p - gw_camWsOne.xyz) * 0.00035 * exp(-max(vY - 100.0, 0.0) * 0.004));
+    gwColour = float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);
+}
+#else
 void main(float4 fragCoord : SV_Position, out GBuffer buffer)
 {
 #ifdef GW_ENGINE
@@ -99,3 +125,4 @@ void main(float4 fragCoord : SV_Position, out GBuffer buffer)
     ground_orig_fs(fragCoord, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV, buffer);
 #endif
 }
+#endif

@@ -68,6 +68,29 @@ const GroundLiveDriver::BiomeInfo* GroundLiveDriver::Find(int raw) const {
     return nullptr;
 }
 
+bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_z, const float cam[3], const float cam_dir[3], GroundLiveFrame& f, GroundLiveGroup& g) {
+    if (!data_tried_) { data_tried_ = true; data_ok_ = InitData(); }
+    if (data_ok_ && !gpu_tried_) { gpu_tried_ = true; gpu_ok_ = InitGpu(dev); }
+    if (!data_ok_ || !gpu_ok_) return false;
+    const float cx = (abs_x - 14745.6f) * 10.f, cz = (abs_z - 14745.6f) * 10.f;
+    const PatchBiomes pb = kbi_.Query(cx, cz, cx, cz);
+    g = GroundLiveGroup{};
+    g.biome_count = 0;
+    for (int b = 0; b < pb.count && b < 4; ++b) {
+        const BiomeInfo* bi = Find(pb.ids[b]);
+        const BiomeLayerSet* set = bi && bi->valid ? arrays_.Acquire(bi->reg_index, 0, 0) : nullptr;
+        if (!set) return false;
+        g.biome[b].pack = bi->pack; g.biome[b].diffuse = set->diffuse.SDLTexture(); g.biome[b].normal = set->normal.SDLTexture(); ++g.biome_count;
+    }
+    if (g.biome_count < 1) return false;
+    g.blend_map = BlendFor(dev, pb);
+    f = GroundLiveFrame{};
+    f.depth = clear_; f.packed = clear_; f.blend_map = blend_; f.overlay = overlay_ ? overlay_ : white_; f.colour = colour_ ? colour_ : white_; f.interior = clear_; f.white = white_; f.black = clear_; f.distant = distant_;
+    memcpy(f.cam_ws, cam, sizeof(f.cam_ws)); memcpy(f.cam_dir, cam_dir, sizeof(f.cam_dir));
+    f.far_clip = md::ViewDistanceUnits(); f.wetness = SkyClouds::OverrideWetness();
+    return true;
+}
+
 bool GroundLiveDriver::InitData() {
     kenshi_dir_ = BiomeRegistry::ResolveKenshiDir();
     if (kenshi_dir_.empty()) { MD_LOG(MD_LOG_WARNING, "[GroundLive] no Kenshi folder"); return false; }

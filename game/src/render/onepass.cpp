@@ -17,6 +17,8 @@
 #include <monkey_dust/world/ground_pack.h>
 #include <monkey_dust/world/kbi1.h>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -46,11 +48,16 @@ struct State {
     bool init = false, ground_tried = false;
     double cpu_ms = 0.0;
     int frames = 0;
+    // rung 10: the install's ground program
+    GpuPipeline install;
+    md::GroundLiveFrame gf;
+    md::GroundLiveGroup gg;
+    int install_state = 0;   // 0 not tried, 1 ready, -1 failed
 };
 State g;
 
 int Rung() {
-    static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(8, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
+    static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(10, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
     return r;
 }
 
@@ -199,11 +206,47 @@ int SelectNodes(md::TerrainLodNode* out, int max_out, float viewport_px, bool fr
     return n;
 }
 
+// R10: inputs and pipeline of the install's ground program (once; the biome list of the start position)
+bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
+    md::GroundLiveDriver& d = md::GroundLiveDriver::Get();
+    SceneRender& sr = SceneRender::Get();
+    SDL_GPUTextureSamplerBinding gsb[7]; sr.terrain.GetSharedGroundSamplers(gsb); d.SetMaps(gsb[0].texture, gsb[3].texture);
+    const float cam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
+    float dir[3] = { abs_cam.target.x - abs_cam.pos.x, abs_cam.target.y - abs_cam.pos.y, abs_cam.target.z - abs_cam.pos.z };
+    const float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    for (float& x : dir) x /= len > 0.f ? len : 1.f;
+    if (g.install_state == 0) {
+        g.install_state = -1;
+        const char* spv = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg) ? d.Pass().OnePassShader(g.gg.biome_count) : nullptr;
+        if (spv) {
+            GpuPipeline::Desc t;
+            t.layout.count = 0;
+            t.raster.depth_test = true; t.raster.depth_write = true; t.raster.cull_back = false;
+            t.has_depth_target = true;
+            t.vert_uniform_bufs = 1; t.vert_samplers = 5;
+            t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
+            t.frag_uniform_bufs = 1; t.frag_samplers = md::GroundLivePass::kOnePassSamplers;
+            if (g.install.Create(t)) g.install_state = 1;
+        }
+        fprintf(stderr, "[onepass] install ground program: %s, %d biomes, colour map %s\n", g.install_state == 1 ? "ready" : "ERROR FAILED", g.gg.biome_count, gsb[0].texture ? "yes" : "no");
+    }
+    if (g.install_state == 1) { memcpy(g.gf.cam_ws, cam, sizeof(g.gf.cam_ws)); memcpy(g.gf.cam_dir, dir, sizeof(g.gf.cam_dir)); }
+    return g.install_state == 1;
+}
+
 void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const Vec3& eye, int count) {
     SceneRender& sr = SceneRender::Get();
     if (count <= 0) return;
     // the renderer binds its vertex samplers and uniforms; the pipeline is then replaced by this pass's one
     sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, vp, eye.x, eye.y, eye.z);
+    if (Rung() >= 10 && g.install_state == 1) {
+        const LightSystem& ls = LightSystem::Get();
+        const float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
+        SDL_BindGPUGraphicsPipeline(rp, g.install.SDLPipeline());
+        md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, sun, col, amb);
+        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
+        return;
+    }
     SDL_BindGPUGraphicsPipeline(rp, g.terrain.SDLPipeline());
     SDL_GPUTextureSamplerBinding s[3] = { { g.ground->diffuse.SDLTexture(), g.ground->diffuse.SDLSampler() },
                                           { g.ground->normal.SDLTexture(), g.ground->normal.SDLSampler() },
@@ -254,6 +297,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     const Mat4 vp = abs_cam.ViewProjMatrix(aspect);
     TownBuildings::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
     if (!g.ground_tried) LoadGround(abs_cam.pos.x, abs_cam.pos.z);
+    if (rung >= 10) InstallReady(dev.SDLDevice(), abs_cam);
 
     int nodes = 0;
     if (rung >= 2 && g.ground) {
@@ -312,6 +356,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         auto buildings = [&]() { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
         if (rung >= 3) buildings();
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
+        if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
         if (rung >= 8) {
             SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
