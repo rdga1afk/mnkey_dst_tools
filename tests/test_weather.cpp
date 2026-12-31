@@ -250,3 +250,23 @@ TEST(WeatherFog, DistanceAndBlendMatchExeEmulatorVectors) {
     EXPECT_EQ(nd, 28);
     EXPECT_EQ(nl, 20);
 }
+
+// Two one-weather groups side by side: fog in the west half of the world, none in the east (synthetic data, no install)
+TEST(WeatherFog, WorldBlendsZonesAtTheCamera) {
+    Data d;
+    for (int i = 0; i < 2; ++i) {
+        WeatherDef w; w.weight = 1.f; w.dur_min = w.dur_max = 1000000;
+        if (i == 0) { w.fog_on = true; w.fog_min = w.fog_max = 20000.f; w.fog_colour = { 0.8f, 0.6f, 0.4f }; }
+        SeasonDef s; s.days = 100000; s.weathers.push_back(w);
+        GroupDef g; g.seasons.push_back(s); d.groups.push_back(g);
+    }
+    d.zone_group.assign(kZones * kZones, 0);
+    for (int zx = kZones / 2; zx < kZones; ++zx) for (int zz = 0; zz < kZones; ++zz) d.zone_group[zx * kZones + zz] = 1;
+    World world; world.Init(&d, 1);
+    world.Update(0.0, 0.016f, -30000.f, 500.f);
+    EXPECT_FLOAT_EQ(world.Out().fog.amount, 1.f);
+    EXPECT_FLOAT_EQ(world.Out().fog.distance, 20000.f);
+    const float border = (float)(kZones / 2) * kZoneUnits - kZoneOrigin;
+    EXPECT_FLOAT_EQ(world.FogAt(0.0, border, 500.f).amount, 0.5f);
+    EXPECT_FLOAT_EQ(world.FogAt(0.0, 30000.f, 500.f).amount, 0.f);
+}
