@@ -86,6 +86,20 @@ float4 gwTex_gBuf0(float2 uv) { return gwT0; }
 float4 gwTex_gBuf1(float2 uv) { return gwT1; }
 float4 gwTex_gBuf2(float2 uv) { return gwT2; }
 float4 gwTex_ambientMap(float2 uv) { return tex2D(gwAmbientMap, uv); }
+#ifdef OWN_GRASS_NOSPEC   // DE-395 E1: the blades without the two highlight terms; their gloss is 0 (foliage grass_fs writes diffuse.a * 0.6 after setting diffuse.a to 0)
+LightingData gwPunctualNoSpec(float3 n, float3 l, float3 v, float gloss, float3 spec, float3 colour, float translucency = 0.0) {
+    LightingData ld = CalcPunctualLight(n, l, v, gloss, spec, colour, translucency);
+    ld.specular = float3(0.0, 0.0, 0.0);
+    return ld;
+}
+LightingData gwEnvNoSpec(samplerCUBE irradiance, samplerCUBE specularity, float3 n, float3 v, float gloss, float3 spec) {
+    LightingData ld = CalcEnvironmentLight(irradiance, specularity, n, v, gloss, spec);
+    ld.specular = float3(0.0, 0.0, 0.0);   // the specularity cube read is then unused and dropped
+    return ld;
+}
+#define CalcPunctualLight gwPunctualNoSpec
+#define CalcEnvironmentLight gwEnvNoSpec
+#endif
 #define decodePixel(buf, uv, vpt, pix) gwAlb
 #define tex2D(smp, uv) gwTex_##smp(uv)
 #define main_fs gwLightFs
@@ -95,6 +109,10 @@ float4 gwTex_ambientMap(float2 uv) { return tex2D(gwAmbientMap, uv); }
 #undef main_vs
 #undef tex2D
 #undef decodePixel
+#ifdef OWN_GRASS_NOSPEC
+#undef CalcPunctualLight
+#undef CalcEnvironmentLight
+#endif
 #endif
 
 #ifdef GW_ONEPASS   // vertex inputs = tools/shaders/terrain_quadtree_batched_lod.vert; light, fog and tonemap = tools/shaders/onepass_common.glsl
