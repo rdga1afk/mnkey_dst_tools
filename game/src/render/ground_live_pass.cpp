@@ -323,7 +323,7 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind >= 7) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
     const bool own = (kind != 0 && kind < 6) || (install_light && own_material && !own_glue_.empty());
-    for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
+    for (int b = 1; b < biomes; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";   // one BLEND per biome after the first, as Init does
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
     if (!hlsl::Compile(defs + (kind >= 7 ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, kind == 7 ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
