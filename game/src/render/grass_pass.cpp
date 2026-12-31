@@ -317,6 +317,8 @@ void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         const float dx = 0.5f * (P.box.lo[0] + P.box.hi[0]) - cam[0], dz = 0.5f * (P.box.lo[2] + P.box.hi[2]) - cam[2];
         list[n++] = { dx * dx + dz * dz, (int)j };
     }
+    static bool full_said = false;
+    if (n == 4096 && !full_said) { full_said = true; fprintf(stderr, "[Grass] one pass: the list of 4096 cells is full, further cells are not drawn\n"); }
     std::sort(list, list + n, [](const Near& x, const Near& y) { return x.d2 < y.d2; });
     auto draw = [&](auto&& bind) {
         int bound = -1;
@@ -327,7 +329,8 @@ void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         }
     };
     draw(bind_run);
-    if (n != last_vis) {
+    static int calls = 0;
+    if (calls++ % 600 == 0 || n != last_vis) {   // the same moments as the chain's line
         size_t blades = 0;
         for (int j = 0; j < n; ++j) blades += S.mesh.pages[list[j].page].blades;
         fprintf(stderr, "[Grass] one pass: cells visible %d of %zu, blades drawn %zu of %zu\n", n, S.mesh.pages.size(), blades, S.mesh.blades);
