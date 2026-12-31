@@ -200,3 +200,29 @@ TEST(Weather, RainAndWindStepMatchExeEmulatorVectors) {
         EXPECT_EQ(WxBits(WindStep(rw, wv)), wind) << "wind " << rw << " * " << wv;
     }
 }
+
+// Hand-computed from the rules of docs/research/ONEPASS_395_2026-12-31.md ("Weather fog")
+TEST(WeatherFog, ValuesOfOneWeather) {
+    WeatherDef w; w.fog_on = true; w.fog_min = 10000.f; w.fog_max = 20000.f; w.fog_colour = { 0.9f, 0.8f, 0.6f };
+    EXPECT_FLOAT_EQ(WeatherFogOf(w, 0.5f).distance, 20000.f);   // equal wind limits: the larger distance
+    EXPECT_FLOAT_EQ(WeatherFogOf(w, 0.5f).amount, 1.f);
+    w.fog_wind_min = 0.f; w.fog_wind_max = 1.f;
+    EXPECT_FLOAT_EQ(WeatherFogOf(w, 0.25f).distance, 12500.f);
+    EXPECT_FLOAT_EQ(WeatherFogOf(w, 2.f).distance, 20000.f);
+    w.fog_on = false;
+    EXPECT_FLOAT_EQ(WeatherFogOf(w, 0.25f).amount, 0.f);
+}
+
+TEST(WeatherFog, ChangeAndRegions) {
+    EXPECT_FLOAT_EQ(WeatherFogTransition(0.0125f), 0.5f);
+    EXPECT_FLOAT_EQ(WeatherFogTransition(0.5f), 1.f);
+    const WeatherFog clear = { 0.f, 0.f, { 1.f, 1.f, 1.f } }, sand = { 1.f, 20000.f, { 0.8f, 0.6f, 0.4f } };
+    const WeatherFog half = WeatherFogLerp(clear, sand, 0.5f);
+    EXPECT_FLOAT_EQ(half.amount, 0.5f); EXPECT_FLOAT_EQ(half.distance, 10000.f); EXPECT_FLOAT_EQ(half.colour.y, 0.8f);
+    EXPECT_FLOAT_EQ(WeatherFogRegionWeight(0.f), 1.f);
+    EXPECT_FLOAT_EQ(WeatherFogRegionWeight(650.f * 650.f), 0.75f);
+    EXPECT_FLOAT_EQ(WeatherFogRegionWeight(2000.f * 2000.f), 0.f);
+    const WeatherFog f[2] = { sand, clear }; const float wt[2] = { 1.f, 3.f };
+    const WeatherFog m = WeatherFogMix(f, wt, 2);
+    EXPECT_FLOAT_EQ(m.amount, 0.25f); EXPECT_FLOAT_EQ(m.distance, 5000.f); EXPECT_FLOAT_EQ(m.colour.z, 0.85f);
+}

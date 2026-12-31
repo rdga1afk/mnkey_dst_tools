@@ -45,6 +45,9 @@ ok=0; fail=0; skip=0; compat=0
 MD_HELD_SHADERS="sky_kenshi_common.glsl sky_pano.frag terrain_kenshi_blend.glsl terrain_shading_common.glsl terrain_shading_screenspace.frag kenshi_atmosphere_fog.glsl kenshi_main_light.glsl kenshi_rtt_light.glsl water_kenshi.frag prop_tri.frag char_body.frag char_platform.frag npc_instanced.frag kenshi_lum_adapt.comp ground_composite_exp.frag"
 
 mkdir -p "$SPIRV_DIR"
+# outputs of the current sources: scripts/embed_spirv.py embeds only these (a full run rewrites the list; a filtered run leaves it)
+LIST="$SPIRV_DIR/current.lst"
+[ -z "${1:-}" ] && : > "$LIST"
 
 compile_vulkan() {
     local src="$1"
@@ -55,6 +58,7 @@ compile_vulkan() {
     if glslc -DSPIRV_COMPILE=1 $extra --target-env=vulkan1.0 -O "$src" -o "$dst" 2>/tmp/_md_glslc_err || glslc -DSPIRV_COMPILE=1 $extra --target-env=vulkan1.1 -O "$src" -o "$dst" 2>/tmp/_md_glslc_err; then
         printf "  ${GREEN}[VULKAN]${NC} %-42s → %s\n" "$src" "$(basename $dst)"
         ((ok++)) || true
+        [ -n "$FILTER" ] || basename "$dst" >> "$LIST"
     else
         # an include of a translated (held) shader that this checkout does not have (tools without main's overlay): the dependent shader is skipped, its feature is off
         local inc; inc=$(sed -n 's/.*Cannot find or open include file\. for header name: *//p' /tmp/_md_glslc_err | head -1)
@@ -75,6 +79,7 @@ compile_compat() {
         printf "  ${YELLOW}[COMPAT ]${NC} %-42s → %s  (UBO migration pending)\n" \
                "$src" "$(basename $dst)"
         ((compat++)) || true
+        [ -n "$FILTER" ] || basename "$dst" >> "$LIST"
     else
         printf "  ${RED}[FAIL  ]${NC} %-42s\n" "$src"
         cat /tmp/_md_glslv_err | sed 's/^/           /'
