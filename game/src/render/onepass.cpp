@@ -1,3 +1,4 @@
+#include "ground_live_hdr.h"
 #include "onepass.h"
 #include "cmaa2_pass.h"
 #include "grass_pass.h"
@@ -37,6 +38,7 @@ extern float g_terrain_lod_near_px, g_terrain_lod_far_px, g_terrain_lod_near_dis
 
 bool md_onepass_install_light(md::GroundLiveLightParams& out);   // npc_render_draw_scene.cpp
 void md_onepass_install_fog(md::GroundLiveFogParams& fp);
+void md_onepass_hdr_params(md::GroundLiveHdrParams& hp, float& dt);
 
 namespace onepass {
 namespace {
@@ -53,6 +55,7 @@ struct State {
     SDL_GPUTexture* noise = nullptr;
     SDL_GPUSampler* nearest = nullptr; SDL_GPUSampler* linear = nullptr;
     int dw = 0, dh = 0;
+    SDL_GPUTexture* hdr = nullptr;     // R14: the unexposed scene
     SDL_GPUTexture* color = nullptr;   // MD_ONEPASS_SCALE < 1: the scene target, stretched to the swapchain
     bool init = false, ground_tried = false;
     double cpu_ms = 0.0;
@@ -72,6 +75,11 @@ struct State {
 State g;
 
 bool Flag(const char* name) { const char* e = getenv(name); return e && strcmp(e, "0") != 0; }   // a step of the agreed set: set and not "0"
+
+// R14 (MD_ONEPASS_HDR=1): the scene goes unexposed into an RGBA16F target and the install's hdrfp4 passes expose it (luminance of the frame, adaptation, bloom, composite)
+bool Hdr() { static const bool v = Flag("MD_ONEPASS_HDR"); return v; }
+SDL_GPUTextureFormat SceneFormat() { return Hdr() ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GPU_TEXTUREFORMAT_INVALID; }   // INVALID = the swapchain's
+void InstallFog(md::GroundLiveFogParams& fp) { md_onepass_install_fog(fp); if (Hdr()) fp.exposure = 1.f; }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
 struct LiveSwitches { float near_live; bool vlight, grass; int aa; };   // aa: 0 off, 1 CMAA 2, 2 FXAA
@@ -350,6 +358,7 @@ int Layers() {
 
 void InitPipelines(SDL_GPUDevice* dev) {
     GpuPipeline::Desc t;
+    t.color_format = SceneFormat();
     t.layout.count = 0;
     t.raster.depth_test = true; t.raster.depth_write = true; t.raster.cull_back = false;
     t.has_depth_target = true;
@@ -370,6 +379,7 @@ void InitPipelines(SDL_GPUDevice* dev) {
     if (!g.terrain.Create(t)) fprintf(stderr, "[onepass] ERROR terrain pipeline\n");
 
     GpuPipeline::Desc h;
+    h.color_format = SceneFormat();
     h.vert_path = "shaders/onepass_hub.vert"; h.frag_path = "shaders/onepass_hub.frag";
     h.layout.count = 4; h.layout.stride = 36;
     h.layout.attribs[0] = { 0, 0, GpuAttribFmt::F3 }; h.layout.attribs[1] = { 1, 12, GpuAttribFmt::F3 };
@@ -387,6 +397,7 @@ void InitPipelines(SDL_GPUDevice* dev) {
     }
 
     GpuPipeline::Desc s;
+    s.color_format = SceneFormat();
     s.layout.count = 0;
     s.raster.depth_test = true; s.raster.depth_write = false; s.raster.cull_back = false;
     s.has_depth_target = true;
@@ -399,6 +410,7 @@ void InitPipelines(SDL_GPUDevice* dev) {
     g.nearest = SDL_CreateGPUSampler(dev, &si);
     if (Fxaa()) {   // DE-398: onto the swapchain, no depth
         GpuPipeline::Desc f = s;
+        f.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         f.frag_path = "shaders/onepass_fxaa.frag"; f.has_depth_target = false;
         if (!g.fxaa.Create(f)) fprintf(stderr, "[onepass] ERROR FXAA pipeline\n");
         si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR; si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
@@ -504,6 +516,7 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             const char* spv = Tiles() ? d.Pass().OnePassShader(1, false, 1) : d.Pass().OnePassShader(n, Rung() >= 11);
             if (!spv) { ok = false; break; }
             GpuPipeline::Desc t;
+            t.color_format = SceneFormat();
             t.layout.count = 0;
             t.raster.depth_test = true; t.raster.depth_write = true; t.raster.cull_back = false;
             t.has_depth_target = true;
@@ -601,7 +614,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent;
         }
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
-        { md::GroundLiveFogParams fp; md_onepass_install_fog(fp); pass.SetOnePassFog(fp); }
+        { md::GroundLiveFogParams fp; InstallFog(fp); pass.SetOnePassFog(fp); }
         if (Tiles()) {   // one draw per node: its tile is a uniform
             int k = 0, first = 0, bound_cls = -1, bound_prog = -1;   // program: 0 = the tile alone, 1 + group = a steep node of that group
             g.gg1 = g.gg; g.gg1.biome_count = 1;
@@ -712,7 +725,7 @@ void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* 
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
     const bool vlight = Live().vlight;   // E3: light and fog of the blades per vertex
     static const bool both = [&] {   // both programs before the first frame, so a switch in a running game builds nothing
-        const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr());
+        const SDL_GPUTextureFormat format = Hdr() ? SceneFormat() : SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr());
         const char* colour_spv = pass.OnePassShader(1, true, 6);   // also sets up the values of the per-pixel program
         const bool pixel = md::grasspass::InitOnePass(colour_spv, format, nullptr, 0);
         const char* vs = pass.OnePassShader(1, true, 7);
@@ -807,7 +820,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
             if (Tiles() && rung >= 11 && g.install_state == 1) UpdateTiles(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_);
             mark(4);
             if (FogVolume() && g.fogvol_tex && g.install_state == 1) {   // F1: the fog volume of this view, before the scene pass
-                md::GroundLiveFogParams fp; md_onepass_install_fog(fp); md::GroundLiveDriver::Get().Pass().SetOnePassFog(fp);
+                md::GroundLiveFogParams fp; InstallFog(fp); md::GroundLiveDriver::Get().Pass().SetOnePassFog(fp);
                 SDL_GPUColorTargetInfo ct{}; ct.texture = g.fogvol_tex; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_STORE; ct.cycle = true;
                 if (SDL_GPURenderPass* frp = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr)) {
                     SDL_BindGPUGraphicsPipeline(frp, g.fogvol.SDLPipeline());
@@ -850,6 +863,13 @@ void RenderFrame(const MdCamera& cam, float aspect) {
             di.format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             g.color = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         }
+        if (g.hdr) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.hdr);
+        g.hdr = nullptr;
+        if (Hdr() && md::GroundLiveHdr::Get().Init(dev.SDLDevice())) {
+            di.format = SceneFormat(); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            g.hdr = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
+        }
+        if (Hdr() && !g.hdr) fprintf(stderr, "[onepass] ERROR exposure chain or target\n");
         g.dw = (int)sw; g.dh = (int)sh;
         fprintf(stderr, "[onepass] target %ux%u (swapchain %ux%u)\n", sw, sh, w, h);
     }
@@ -858,6 +878,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     ct.texture = g.color ? g.color : sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
     if (CountMode()) ct.clear_color = { 0.f, 0.f, 0.f, 1.f };
+    if (g.hdr) { ct.texture = g.hdr; ct.clear_color = { 0.f, 0.f, 0.f, 0.f }; }   // alpha 0: nothing drawn, the composite leaves the sky colour
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = Cover() ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
     dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -888,12 +909,23 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
-        if (rung >= 8 && !CountMode()) {
+        if (rung >= 8 && !CountMode() && !g.hdr) {
             SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         }
     }
     SDL_EndGPURenderPass(rp);
+    if (g.hdr) {
+        md::GroundLiveHdrParams hp; float frame_dt = 0.f;
+        md_onepass_hdr_params(hp, frame_dt);
+        md::GroundLiveHdr::Get().Run(cmd, g.hdr, g.dw, g.dh, frame_dt, hp);
+        SDL_GPUColorTargetInfo ot{}; ot.texture = g.color ? g.color : sc; ot.load_op = SDL_GPU_LOADOP_CLEAR; ot.store_op = SDL_GPU_STOREOP_STORE;
+        ot.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
+        if (SDL_GPURenderPass* op = SDL_BeginGPURenderPass(cmd, &ot, 1, nullptr)) {
+            md::GroundLiveHdr::Get().Composite(op, cmd, SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()), SDL_GPU_TEXTUREFORMAT_INVALID);
+            SDL_EndGPURenderPass(op);
+        }
+    }
     bool resolved = false;
     if (g.color && Fxaa() && scale >= 1.f && sc && g.linear) {
         SDL_GPUColorTargetInfo at{}; at.texture = sc; at.load_op = SDL_GPU_LOADOP_DONT_CARE; at.store_op = SDL_GPU_STOREOP_STORE;

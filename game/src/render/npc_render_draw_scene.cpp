@@ -1115,6 +1115,13 @@ void md_onepass_install_fog(md::GroundLiveFogParams& fp) {
     if (const auto* k = UpdateKLight()) { for (int i = 0; i < 3; ++i) fp.sun_real[i] = k->sun_real[i]; for (int i = 0; i < 4; ++i) fp.horizon[i] = k->horizon[i]; fp.fog_near = k->fog[0]; fp.fog_far = k->fog[1]; fp.exposure = k->params[2]; }
 }
 
+// DE-395 R14: the exposure limits and frame time the chain gives its HDR passes
+void md_onepass_hdr_params(md::GroundLiveHdrParams& hp, float& dt) {
+    const md::KenshiSkySettings sky;
+    hp.min_luminance = sky.GetMainLight(LightSystem::Get().current_hours).min_lum; hp.max_luminance = sky.exposure_max;
+    dt = g_adapt_override_dt > 0.f ? g_adapt_override_dt : g_frame_dt_s;   // md.adapt_lum_debug, as the chain
+}
+
 // DE-395 R11: the inputs of the install light for the one-pass renderer, the same values the ground pass block above gives GroundLivePass::Light
 bool md_onepass_install_light(md::GroundLiveLightParams& out) {
     SceneRender& sr = SceneRender::Get();
