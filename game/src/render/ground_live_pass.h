@@ -110,9 +110,14 @@ public:
     int Height() const { return th_; }
     // DE-395 R10 (one-pass renderer): the same original programs run on the terrain geometry itself, lit and written to one colour target. The shader for
     // 1..4 biomes is compiled on first use (returns the SPIR-V file of the cache), OnePassBind sets its uniforms and textures inside an open pass.
-    const char* OnePassShader(int biomes, bool install_light);
-    void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light);   // light != null: the install light variant
-    static constexpr int kOnePassSamplers = 15;
+    // kind 0: the material program; 1: the program that draws from a baked ground tile; 2: the program that bakes one (DE-395 D1, own program only)
+    const char* OnePassShader(int biomes, bool install_light, int kind = 0);
+    void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
+                     SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr);   // both set: the tile variant
+    void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer);   // after OnePassBind of the tile variant: the node's tile
+    // renders one tile into layer `layer` of the two RGBA8 arrays; tile = node origin x, z (world m), size (m), side (texels); hm = height min, max, world extent, resolution
+    bool OnePassBake(SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, SDL_GPUTexture* albedo, SDL_GPUTexture* normal, int layer, SDL_GPUTexture* hmap, const float tile[4], const float hm[4], int mesh_quads, int levels);
+    static constexpr int kOnePassSamplers = 15, kTileSamplers = 16;
     void SetPhase(int p) { phase_ = p; }   // measurement: shade one quad in eight (-1: all)
 private:
     struct Variant {
@@ -120,7 +125,7 @@ private:
         std::vector<unsigned char> ub; std::vector<std::pair<std::string, std::pair<unsigned, unsigned>>> mem;   // name -> (offset, array stride)
         unsigned ub_size = 0;
     };
-    Variant one_[8]; std::string one_glue_, own_glue_, one_path_[8]; std::vector<std::string> one_deps_;
+    Variant one_[16]; std::string one_glue_, own_glue_, one_path_[16]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };

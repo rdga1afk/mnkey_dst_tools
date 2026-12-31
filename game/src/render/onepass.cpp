@@ -59,8 +59,81 @@ struct State {
     md::GroundLiveGroup gg;
     md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
+    GpuPipeline tile_draw[4];
 };
 State g;
+
+// DE-395 D1: baked ground tiles per terrain node (MD_ONEPASS_TILES=1, rung 11). Five size classes, one pair of texture arrays each; a node keeps its
+// layer until the class runs out (oldest first). Step 1: every missing tile is baked before the frame draws.
+bool Tiles() { static const bool on = getenv("MD_ONEPASS_TILES") != nullptr; return on; }
+struct TileClass { int side, cap, used, levels; SDL_GPUTexture* albedo; SDL_GPUTexture* normal; };
+TileClass g_tc[5] = { { 64, 1200 }, { 128, 600 }, { 256, 220 }, { 512, 80 }, { 1024, 16 } };   // layers per class (MD_ONEPASS_TILECAPS=a,b,c,d,e)
+struct TileSlot { float ox, oz, size; uint32_t frame; };
+TileSlot g_slot[5][2048];
+struct NodeTile { uint8_t cls; uint16_t layer; };
+NodeTile g_node_tile[md::TerrainLodTree::kMaxNodes];
+uint32_t g_tile_frame = 0;
+const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
+int g_baked = 0;
+
+int FindTile(int c, const md::TerrainLodNode& n) {
+    for (int i = 0; i < g_tc[c].used; ++i) if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size) return i;
+    return -1;
+}
+
+void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, int count, const float cam[3]) {
+    SceneRender& sr = SceneRender::Get();
+    md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+    static const float dens = getenv("MD_ONEPASS_TILEDENS") ? (float)atof(getenv("MD_ONEPASS_TILEDENS")) : 1.f;
+    if (!g_tc[0].albedo) {
+        if (const char* e = getenv("MD_ONEPASS_TILECAPS")) { int v[5]; if (sscanf(e, "%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4]) == 5) for (int c = 0; c < 5; ++c) g_tc[c].cap = std::max(1, std::min(2048, v[c])); }
+        double mib = 0.0;
+        for (TileClass& t : g_tc) {
+            SDL_GPUTextureCreateInfo i{}; i.type = SDL_GPU_TEXTURETYPE_2D_ARRAY; i.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+            i.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER; i.width = i.height = (Uint32)t.side; i.layer_count_or_depth = (Uint32)t.cap;
+            i.num_levels = 1; while ((t.side >> i.num_levels) >= 4) ++i.num_levels;
+            t.levels = (int)i.num_levels;
+            t.albedo = SDL_CreateGPUTexture(dev, &i); t.normal = SDL_CreateGPUTexture(dev, &i);
+            if (!t.albedo || !t.normal) { fprintf(stderr, "[onepass] ERROR tile arrays\n"); return; }
+            mib += 2.0 * 4.0 * t.side * t.side * t.cap * 4.0 / 3.0 / 1048576.0;
+        }
+        fprintf(stderr, "[onepass] tile arrays %.0f MiB\n", mib);
+    }
+    const TerrainWorldHeightmap& hm = sr.terrain_granite_hmap;
+    const float hmv[4] = { hm.HeightMin(), hm.HeightMax(), hm.WorldExtent(), (float)hm.Resolution() };
+    ++g_tile_frame;
+    int k = 0, first = 0;
+    for (int i = 0; i < count; ++i) {
+        while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
+        const md::TerrainLodNode& n = nodes[i];
+        const float dx = std::max({ n.origin_x - cam[0], cam[0] - (n.origin_x + n.size), 0.f }), dz = std::max({ n.origin_z - cam[2], cam[2] - (n.origin_z + n.size), 0.f });
+        const float want = dens * n.size / (std::sqrt(dx * dx + dz * dz + 40.f * 40.f) * 0.00107f);
+        int c = 0; while (c < 4 && g_tc[c].side - 8 < want) ++c;
+        int layer = -1, got = c;
+        for (int up = c; up < 5 && layer < 0; ++up) if ((layer = FindTile(up, n)) >= 0) got = up;
+        if (layer < 0) {
+            // the wanted class, else the nearest one with a free or stale layer (never one drawn this frame)
+            const int order[9] = { c, c - 1, c + 1, c - 2, c + 2, c - 3, c + 3, c - 4, c + 4 };
+            for (int o = 0; o < 9 && layer < 0; ++o) {
+                const int cl = order[o];
+                if (cl < 0 || cl > 4) continue;
+                TileClass& t = g_tc[cl];
+                if (t.used < t.cap) { layer = t.used++; got = cl; break; }
+                int old = 0; for (int j = 1; j < t.cap; ++j) if (g_slot[cl][j].frame < g_slot[cl][old].frame) old = j;
+                if (g_slot[cl][old].frame != g_tile_frame) { layer = old; got = cl; }
+            }
+            if (layer < 0) { static int warned = 0; if (!warned++) fprintf(stderr, "[onepass] ERROR tile cache full\n"); layer = 0; got = c; }
+            TileClass& t = g_tc[got];
+            g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, 0 };
+            const float tile[4] = { n.origin_x, n.origin_z, n.size, (float)t.side };
+            static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
+            if ((!stop_after || g_tile_frame <= stop_after) && pass.OnePassBake(cmd, g.gf, g.groups[k], t.albedo, t.normal, layer, hm.Texture(), tile, hmv, g_terrain_lod_patch == 64 ? 64 : 16, t.levels)) ++g_baked;
+        }
+        g_slot[got][layer].frame = g_tile_frame;
+        g_node_tile[i] = { (uint8_t)got, (uint16_t)layer };
+    }
+    if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] tiles baked %d, held %d %d %d %d %d\n", g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
+}
 
 int Rung() {
     static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(11, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
@@ -245,7 +318,8 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
         bool ok = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg);
         if (ok && Rung() >= 11 && !md_onepass_install_light(g.gl)) { ok = false; fprintf(stderr, "[onepass] ERROR install light inputs not ready\n"); }
         for (int n = 1; n <= 4 && ok; ++n) {   // one variant per biome count, compiled up front (no stall inside the measured window)
-            const char* spv = d.Pass().OnePassShader(n, Rung() >= 11);
+            // the engine's table of run-time shaders has 8 places: with tiles only the tile programs are made (the bake programs are built by the pass itself)
+            const char* spv = Tiles() ? d.Pass().OnePassShader(n, false, 1) : d.Pass().OnePassShader(n, Rung() >= 11);
             if (!spv) { ok = false; break; }
             GpuPipeline::Desc t;
             t.layout.count = 0;
@@ -255,7 +329,8 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
             t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
             GroundDepthState(t);
-            ok = g.install[n - 1].Create(t);
+            if (Tiles()) { t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2; ok = d.Pass().OnePassShader(n, false, 2) && g.tile_draw[n - 1].Create(t); }
+            else ok = g.install[n - 1].Create(t);
         }
         if (ok) g.install_state = 1;
         fprintf(stderr, "[onepass] install ground program: %s, %d biomes, colour map %s\n", g.install_state == 1 ? "ready" : "ERROR FAILED", g.gg.biome_count, gsb[0].texture ? "yes" : "no");
@@ -307,6 +382,24 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent;
         }
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+        if (Tiles()) {   // one draw per node: its tile is a uniform
+            int k = 0, first = 0, bound_group = -1, bound_cls = -1;
+            const Uint32 idx = (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3;
+            for (int i = 0; i < count; ++i) {
+                while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
+                const TileClass& t = g_tc[g_node_tile[i].cls];
+                if (bound_group != k || bound_cls != g_node_tile[i].cls) {
+                    SDL_BindGPUGraphicsPipeline(rp, g.tile_draw[g.groups[k].biome_count - 1].SDLPipeline());
+                    pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr, t.albedo, t.normal);
+                    bound_group = k; bound_cls = g_node_tile[i].cls;
+                }
+                const float tile[4] = { g_nodes[i].origin_x, g_nodes[i].origin_z, g_nodes[i].size, (float)t.side };
+                pass.OnePassTile(cmd, tile, g_node_tile[i].layer);
+                if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
+                else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
+            }
+            return;
+        }
         int first = 0;
         for (int k = 0; k < g.ngroups; ++k) {
             SDL_BindGPUGraphicsPipeline(rp, g.install[g.groups[k].biome_count - 1].SDLPipeline());
@@ -397,6 +490,8 @@ void RenderFrame(const MdCamera& cam, float aspect) {
             sr.terrain_quadtree_renderer_.UploadLodNodes(dev.SDLDevice(), cp, lod, nodes, sr.granite_abs_cam_[0], sr.granite_abs_cam_[2]);
             SDL_EndGPUCopyPass(cp);
             sr.terrain_quadtree_renderer_.BakeLodNormals(cmd, sr.terrain_granite_hmap);
+            g_nodes = lod;
+            if (Tiles() && rung >= 11 && g.install_state == 1) UpdateTiles(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_);
         }
     }
 
