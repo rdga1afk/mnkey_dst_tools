@@ -5,6 +5,9 @@
 #include <monkey_dust/world/foliage_scatter.h>
 #include <monkey_dust/io/dds_decode.h>
 #include <set>
+#include <map>
+#include <tuple>
+#include <iterator>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -157,6 +160,48 @@ TEST(FoliageScatter, GrassPagesOfTheHubCircle) {
     size_t tinted = 0; for (const Blade& x : b) tinted += x.colour != 0xFFFFFFFFu;   // every layer has a colour map: the blades carry its colour
     printf("[GrassPages] %zu of %zu blades with a colour-map colour\n", tinted, b.size());
     EXPECT_GT(tinted, b.size() * 9 / 10);
+}
+
+// A page keeps its blades: the original fills a page when it is loaded and keeps it until unload (GrassLoader::loadPage / unloadPage).
+// The mesh is made again each time the camera has moved 12 m, so the same page must give the same blades whatever was built before.
+TEST(FoliageScatter, GrassPagesAreStableAsTheCameraMoves) {
+    const char* kd = std::getenv("KENSHI_DIR");
+    if (!kd || !*kd || !std::filesystem::exists(std::string(kd) + "/data/gamedata.base")) GTEST_SKIP() << "needs a Kenshi install (KENSHI_DIR), run from the repo root";
+    md::fcs::Install inst(kd); md::fcs::LoadOrder order; md::fcs::Error e; md::fcs::GameDataContainer data;
+    ASSERT_TRUE(inst.LoadOrderFor(order, e) && data.Load(order, e)) << e.Message();
+    Foliage f = LoadFoliage(data);
+    std::string err;
+    const float cx = (float)(8034.0 * 10 - 147456), cz = (float)(13132.8 * 10 - 147456);   // the dense grass view
+    std::vector<Blade> at_p, moved, again;
+    ASSERT_TRUE(ScatterGrassPages(kd, f, cx, cz, 1.f, 1.f, 1000000, at_p, err)) << err;
+    ASSERT_TRUE(ScatterGrassPages(kd, f, cx + 130.f, cz, 1.f, 1.f, 1000000, moved, err)) << err;
+    ASSERT_TRUE(ScatterGrassPages(kd, f, cx, cz, 1.f, 1.f, 1000000, again, err)) << err;
+    // every layer reaches at least 500 units, so a circle of 370 around the first centre is inside both
+    auto common = [&](const std::vector<Blade>& v) {
+        std::vector<std::tuple<int, float, float, float, float>> r;
+        for (const Blade& x : v) { const float dx = x.x - cx, dz = x.z - cz; if (dx * dx + dz * dz <= 370.f * 370.f) r.emplace_back(x.grass, x.x, x.z, x.size, x.yaw); }
+        std::sort(r.begin(), r.end()); return r;
+    };
+    const auto a = common(at_p), b = common(moved), c = common(again);
+    ASSERT_GT(a.size(), 1000u);
+    EXPECT_TRUE(a == b) << a.size() << " blades at the first centre, " << b.size() << " of the same circle after 13 m";
+    EXPECT_TRUE(a == c) << "the same centre again";
+    // no repeated pattern: the positions of a page, taken relative to its corner, do not come back in the neighbouring page
+    std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> pages;
+    for (const Blade& x : at_p) { const int px = (int)std::floor(x.x / 2304.f), pz = (int)std::floor(x.z / 2304.f); pages[{px, pz}].emplace_back((int)((x.x - px * 2304.f) * 20.f), (int)((x.z - pz * 2304.f) * 20.f)); }
+    size_t compared = 0, equal = 0;
+    for (auto& [key, v] : pages) {
+        std::sort(v.begin(), v.end());
+        for (const auto& nb : { std::make_pair(key.first + 1, key.second), std::make_pair(key.first, key.second + 1) }) {
+            const auto it = pages.find(nb); if (it == pages.end()) continue;
+            std::vector<std::pair<int, int>> w = it->second; std::sort(w.begin(), w.end());
+            std::vector<std::pair<int, int>> both; std::set_intersection(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(both));
+            compared += std::min(v.size(), w.size()); equal += both.size();
+        }
+    }
+    printf("[GrassPages] common circle %zu blades; %zu pages, equal relative positions between neighbours %zu of %zu\n", a.size(), pages.size(), equal, compared);
+    ASSERT_GT(compared, 1000u);
+    EXPECT_LT((double)equal, 0.01 * (double)compared);
 }
 
 // Finds the grassiest 50 m circles near the hub for the A4 grass measurement (the expected count of the exe pager at zone centres); prints only. Skipped unless MD_GRASS_SCAN is set.
