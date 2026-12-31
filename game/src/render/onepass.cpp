@@ -669,7 +669,8 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     const int rung = Rung();
     if (!g.init) {
         g.init = true;
-        if (const char* e = getenv("MD_ONEPASS_FIF")) SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), (Uint32)atoi(e));   // pacing test (the engine sets 1)
+        // two frames in flight here (coordinator 8251429316; the engine sets 1 for the chain): with one, CPU and GPU run in series. MD_ONEPASS_FIF=1 for comparison.
+        SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), getenv("MD_ONEPASS_FIF") ? (Uint32)atoi(getenv("MD_ONEPASS_FIF")) : 2u);
         InitPipelines(dev.SDLDevice());
         InitNoise(dev.SDLDevice(), cmd);
         HubSpike::SetInstanced(true);
@@ -803,7 +804,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         const float sun[8] = {};
         auto buildings = [&]() { if (CountMode()) return; TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
         if (rung >= 3) buildings();
-        static const bool grass_first = getenv("MD_ONEPASS_GRASSFIRST") != nullptr;   // order test: blades before the ground
+        static const bool grass_first = !getenv("MD_ONEPASS_GRASSLAST");   // blades before the ground, which early depth then skips under them (MD_ONEPASS_GRASSLAST: the other order)
         const float gcam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
         if (grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
@@ -841,6 +842,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
 #endif
     mark(7);
     dev.SubmitFrame(cmd);
+    SDL_WaitForGPUSwapchain(dev.SDLDevice(), _wnd::ptr());   // the pacing wait comes before the next frame's input is read
     mark(8);
     if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8]);
 }
