@@ -30,9 +30,13 @@ foreach(_d ${MD_SHADER_DIRS})
 endforeach()
 string(REPLACE ";" ":" MD_SHADER_SRC_LIST "${MD_SHADER_DIRS}")
 set(MD_EMBEDDED_SPIRV_CPP ${CMAKE_BINARY_DIR}/generated/embedded_spirv.cpp)
+set(MD_SPV_STRICT_ENV "")
+if(CMAKE_BINARY_DIR MATCHES "/build_release/")   # measuring builds: an .spv without a current source is an error
+    set(MD_SPV_STRICT_ENV MD_SPV_STRICT=1)
+endif()
 add_custom_command(OUTPUT ${MD_EMBEDDED_SPIRV_CPP}
     COMMAND ${CMAKE_COMMAND} -E env MD_SHADER_SRC=${MD_SHADER_SRC_LIST} MD_SPIRV_OUT=${MD_SPIRV_OUT_DIR} bash ${MD_TOOLS_DIR}/scripts/compile_shaders.sh
-    COMMAND python3 ${MD_TOOLS_DIR}/scripts/embed_spirv.py ${MD_SPIRV_OUT_DIR} ${MD_EMBEDDED_SPIRV_CPP}
+    COMMAND ${CMAKE_COMMAND} -E env ${MD_SPV_STRICT_ENV} python3 ${MD_TOOLS_DIR}/scripts/embed_spirv.py ${MD_SPIRV_OUT_DIR} ${MD_EMBEDDED_SPIRV_CPP}
     DEPENDS ${MD_SHADER_SOURCES} ${MD_TOOLS_DIR}/scripts/compile_shaders.sh ${MD_TOOLS_DIR}/scripts/embed_spirv.py
     WORKING_DIRECTORY ${MD_ROOT}
     COMMENT "SPIR-V: compile and embed")
