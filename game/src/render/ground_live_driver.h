@@ -44,7 +44,8 @@ public:
     // DE-395 R10: the inputs of one biome list (the blendinfo cell under the camera, used for the whole view) for the one-pass renderer; loads the data and the layer arrays on first use (blocking)
     bool OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_z, const float cam[3], const float cam_dir[3], GroundLiveFrame& f, GroundLiveGroup& g);
     // the group of a slot of the last AssignSlots (the one-pass renderer draws the nodes of one slot with it); false = a layer array of the list is missing
-    bool OnePassSlotGroup(SDL_GPUDevice* dev, int slot, GroundLiveGroup& g);
+    // pending: the group's layer arrays are being built on the loader thread (false return, ask again next frame). frame: for the arrays' eviction order.
+    bool OnePassSlotGroup(SDL_GPUDevice* dev, int slot, GroundLiveGroup& g, uint64_t frame, bool* pending);
     void SetMaps(SDL_GPUTexture* colour, SDL_GPUTexture* overlay) { colour_ = colour; overlay_ = overlay; }   // the world colour map and the paint mask of the terrain (the original's colourMap / overlayMap); white stands in while unset
     // the world heightmap (R16_UNORM, res x res cells over extent metres) for the cache bake (MD_GROUND_CACHE)
     void SetHeightmap(SDL_GPUTexture* tex, float hmin, float hmax, float extent, int res) { hmap_ = tex; hmap_p_[0] = hmin; hmap_p_[1] = hmax; hmap_p_[2] = extent; hmap_p_[3] = (float)res; }
@@ -62,7 +63,8 @@ private:
     bool InitGpu(SDL_GPUDevice* dev);
     struct BiomeInfo { GroundPack pack; int reg_index = -1; bool valid = false; };
     const BiomeInfo* Find(int raw) const;
-    bool BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& pb, GroundLiveGroup& g);
+    PatchBiomes one_cam_pb_{};
+    bool BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& pb, GroundLiveGroup& g, uint64_t frame = 0, bool* pending = nullptr);   // pending: null = build now on this thread
     struct PatchList { PatchBiomes pb; float dmin = 1e30f, dmin_pre = 1e30f; int slot = 0; bool untinted = false; int cls = 0; int alt[6] = { -1, -1, -1, -1, -1, -1 }; };   // untinted: the same biome list drawn with white.dds / nothing.dds (an overlay tile that is not enabled); alt: its index
     int VariantOf(int lid, bool untinted, int cls);   // the list twin drawn untinted (white / nothing maps) and / or with the far colour map and layer bias of class cls
     void UpdateTiles(const float cam[3]);

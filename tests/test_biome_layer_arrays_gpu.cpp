@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 using namespace md;
 
@@ -47,6 +48,40 @@ TEST(BiomeLayerArraysGpu, BuildsUnderBudget) {
             printf("[biome_arrays] tier %d (%d mips dropped): %d biomes, resident %d (%.1f MB by the estimate), %.1f ms per biome\n", tier, tier * 2, built, arrays.Cache().Resident(), arrays.Cache().ResidentBytes() / 1e6, built ? (double)ms / built : 0.0);
             EXPECT_GE(built, 4);
         }
+    }
+    {   // the worker uploads in pieces: its arrays hold the same bytes as arrays uploaded at once
+        BiomeLayerArrays at_once, in_pieces;
+        int biome = -1; const BiomeLayerSet* a = nullptr;
+        for (int b = 0; b < n && !a; ++b) { a = at_once.Acquire(b, 1); if (a) biome = b; }
+        ASSERT_NE(a, nullptr);
+        in_pieces.Request(biome, 0);
+        const BiomeLayerSet* p = nullptr;
+        for (int i = 0; i < 1000 && !p; ++i) { SDL_Delay(10); in_pieces.Poll(1); p = in_pieces.Peek(biome, 1, 0); }
+        ASSERT_NE(p, nullptr);
+        SDL_GPUDevice* dev = GpuDevice::Get().SDLDevice();
+        auto read = [&](SDL_GPUTexture* tex, int w, int h, int layer, int mip) {
+            const Uint32 mw = (Uint32)(w >> mip), mh = (Uint32)(h >> mip), bytes = mw * mh / 2;   // the leading half of the level: all of a BC1 one
+            SDL_GPUTransferBufferCreateInfo bi{}; bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD; bi.size = mw * mh;
+            SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &bi);
+            SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+            SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+            SDL_GPUTextureRegion src{}; src.texture = tex; src.layer = (Uint32)layer; src.mip_level = (Uint32)mip; src.w = mw; src.h = mh; src.d = 1;
+            SDL_GPUTextureTransferInfo dst{}; dst.transfer_buffer = tb; dst.pixels_per_row = mw; dst.rows_per_layer = mh;
+            SDL_DownloadFromGPUTexture(cp, &src, &dst);
+            SDL_EndGPUCopyPass(cp);
+            SDL_GPUFence* f = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            SDL_WaitForGPUFences(dev, true, &f, 1); SDL_ReleaseGPUFence(dev, f);
+            const char* m = static_cast<const char*>(SDL_MapGPUTransferBuffer(dev, tb, false));
+            std::string out(m, m + bytes);
+            SDL_UnmapGPUTransferBuffer(dev, tb); SDL_ReleaseGPUTransferBuffer(dev, tb);
+            return out;
+        };
+        ASSERT_EQ(a->diffuse.Width(), p->diffuse.Width());
+        for (int layer = 0; layer < 6; ++layer)
+            for (int mip : { 0, 1, 4 }) {
+                EXPECT_EQ(read(a->diffuse.SDLTexture(), a->diffuse.Width(), a->diffuse.Height(), layer, mip), read(p->diffuse.SDLTexture(), p->diffuse.Width(), p->diffuse.Height(), layer, mip)) << "diffuse layer " << layer << " mip " << mip;
+                EXPECT_EQ(read(a->normal.SDLTexture(), a->normal.Width(), a->normal.Height(), layer, mip), read(p->normal.SDLTexture(), p->normal.Width(), p->normal.Height(), layer, mip)) << "normal layer " << layer << " mip " << mip;
+            }
     }
     SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }

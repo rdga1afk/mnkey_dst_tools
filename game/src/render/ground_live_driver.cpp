@@ -75,6 +75,8 @@ bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_
     const float cx = (abs_x - 14745.6f) * 10.f, cz = (abs_z - 14745.6f) * 10.f;
     const PatchBiomes pb = kbi_.Query(cx, cz, cx, cz);
     if (!BuildOnePassGroup(dev, pb, g)) return false;
+    one_cam_pb_ = pb;
+    arrays_.SetBudgetBytes(1024ull << 20);   // the one-pass renderer keeps every biome it has drawn, as before its builds left this thread
     f = GroundLiveFrame{};
     f.depth = clear_; f.packed = clear_; f.blend_map = blend_; f.overlay = overlay_ ? overlay_ : white_; f.colour = colour_ ? colour_ : white_; f.interior = clear_; f.white = white_; f.black = clear_; f.distant = distant_;
     memcpy(f.cam_ws, cam, sizeof(f.cam_ws)); memcpy(f.cam_dir, cam_dir, sizeof(f.cam_dir));
@@ -82,12 +84,14 @@ bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_
     return true;
 }
 
-bool GroundLiveDriver::BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& pb, GroundLiveGroup& g) {
+bool GroundLiveDriver::BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& pb, GroundLiveGroup& g, uint64_t frame, bool* pending) {
     g = GroundLiveGroup{};
     g.biome_count = 0;
     for (int b = 0; b < pb.count && b < 4; ++b) {
         const BiomeInfo* bi = Find(pb.ids[b]);
-        const BiomeLayerSet* set = bi && bi->valid ? arrays_.Acquire(bi->reg_index, 0, 0) : nullptr;
+        const BiomeLayerSet* set = nullptr;
+        if (bi && bi->valid && !pending) set = arrays_.Acquire(bi->reg_index, frame, 0);
+        else if (bi && bi->valid && !(set = arrays_.Peek(bi->reg_index, frame, 0))) { arrays_.Request(bi->reg_index, 0); *pending = true; }
         if (!set) return false;
         g.biome[b].pack = bi->pack; g.biome[b].diffuse = set->diffuse.SDLTexture(); g.biome[b].normal = set->normal.SDLTexture(); ++g.biome_count;
     }
@@ -96,9 +100,13 @@ bool GroundLiveDriver::BuildOnePassGroup(SDL_GPUDevice* dev, const PatchBiomes& 
     return true;
 }
 
-bool GroundLiveDriver::OnePassSlotGroup(SDL_GPUDevice* dev, int slot, GroundLiveGroup& g) {
+bool GroundLiveDriver::OnePassSlotGroup(SDL_GPUDevice* dev, int slot, GroundLiveGroup& g, uint64_t frame, bool* pending) {
+    *pending = false;
     if (slot < 1 || slot > n_slots_) return false;
-    return BuildOnePassGroup(dev, lists_[(size_t)slot_list_[slot]].pb, g);
+    for (int b = 0; b < one_cam_pb_.count && b < 4; ++b)   // the camera's arrays stay: the caller keeps their textures from OnePassInputs
+        if (const BiomeInfo* bi = Find(one_cam_pb_.ids[b]); bi && bi->valid) arrays_.Peek(bi->reg_index, frame, 0);
+    arrays_.Poll(frame);
+    return BuildOnePassGroup(dev, lists_[(size_t)slot_list_[slot]].pb, g, frame, pending);
 }
 
 bool GroundLiveDriver::InitData() {

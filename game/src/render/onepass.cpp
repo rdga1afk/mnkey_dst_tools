@@ -56,6 +56,7 @@ struct State {
     GpuPipeline install[4];   // by biome count - 1; install[0] also tells that the path is ready
     md::GroundLiveGroup groups[32];
     int group_count[32] = {}, group_slot[32] = {}, ngroups = 0, group_biomes_max = 0;
+    bool group_pending[32] = {};   // the biome arrays are still loading: the camera's list stands in, no tile is baked from it
     md::GroundLiveFrame gf;
     md::GroundLiveGroup gg, gg1;   // gg1: gg as a one-biome group, for the tile program
     md::GroundLiveLightParams gl;
@@ -160,7 +161,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         if (have) g_slot[got][layer].frame = g_tile_frame;
         g_node_tile[i] = { (uint8_t)(have ? got : c), (uint8_t)(boosted ? 2 : 1), (uint16_t)(have ? layer : 0), cliff, !have, coarse };
         // missing tiles first, then the coarse ones, each the nearer (the larger wanted) first
-        if (!have || coarse) want_list[nwant++] = { (have ? 0.f : 1e7f) + want, i, k, c };
+        if ((!have || coarse) && !g.group_pending[k]) want_list[nwant++] = { (have ? 0.f : 1e7f) + want, i, k, c };
     }
     std::sort(want_list, want_list + nwant, [](const Want& a, const Want& b) { return a.pri > b.pri; });
     // the budget is an average: a tile bigger than it is baked whole and the frames after it pay it off
@@ -462,7 +463,9 @@ void GroupNodes(SDL_GPUDevice* dev, md::TerrainLodNode* nodes, int n, const floa
         int j = i + 1;
         while (j < n && nodes[j].list_slot == slot) ++j;
         if (g.ngroups < 32) {
-            if (!d.OnePassSlotGroup(dev, slot, g.groups[g.ngroups])) g.groups[g.ngroups] = g.gg;   // no list (slot 0) or missing arrays: the camera's list
+            static uint64_t frame = 0;
+            if (g.ngroups == 0) ++frame;
+            if (!d.OnePassSlotGroup(dev, slot, g.groups[g.ngroups], frame, &g.group_pending[g.ngroups])) g.groups[g.ngroups] = g.gg;   // no list (slot 0), missing or still loading arrays: the camera's list
             g.group_biomes_max = std::max(g.group_biomes_max, g.groups[g.ngroups].biome_count);
             g.group_slot[g.ngroups] = slot; g.group_count[g.ngroups] = j - i; ++g.ngroups;
         } else g.group_count[31] += j - i;

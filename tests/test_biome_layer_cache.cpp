@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <monkey_dust/render/biome_layer_cache.h>
+#include <monkey_dust/render/gpu_sampler_texture.h>
 
 using md::BiomeLayerCache;
 
@@ -23,4 +24,21 @@ TEST(BiomeLayerCache, BudgetEvictsOldestUnusedAndKeepsThisFrame) {
 TEST(BiomeLayerCache, UnbuildableBiomeIsNotCached) {
     BiomeLayerCache c([](int) { return BiomeLayerCache::Built{}; }, [](void*) {});
     EXPECT_EQ(c.Acquire(5, 1), nullptr); EXPECT_EQ(c.Resident(), 0); EXPECT_EQ(c.Builds(), 0u);
+}
+
+// the background upload of a layer array goes in pieces: every region once, in order, no piece over the cap unless one region alone is
+TEST(DdsUploadPiece, CoversEveryRegionUnderTheCap) {
+    const size_t sizes[] = { 4u << 20, 1u << 20, 1u << 20, 1u << 20, 3u << 20, 9u << 20, 16 };
+    const int n = 7;
+    int first = 0, pieces = 0;
+    while (first < n) {
+        const int c = md::DdsUploadPiece(sizes, n, first, md::kDdsUploadChunk);
+        ASSERT_GE(c, 1);
+        size_t sum = 0; for (int i = first; i < first + c; ++i) sum += sizes[i];
+        if (c > 1) EXPECT_LE(sum, md::kDdsUploadChunk);
+        first += c; ++pieces;
+    }
+    EXPECT_EQ(first, n);
+    EXPECT_EQ(pieces, 5);
+    EXPECT_EQ(md::DdsUploadPiece(sizes, n, n, md::kDdsUploadChunk), 0);
 }
