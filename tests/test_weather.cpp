@@ -227,7 +227,7 @@ TEST(WeatherFog, ChangeAndRegions) {
     EXPECT_FLOAT_EQ(m.amount, 0.25f); EXPECT_FLOAT_EQ(m.distance, 5000.f); EXPECT_FLOAT_EQ(m.colour.z, 0.85f);
 }
 
-// Rows of the exe's 0x1409dc350 and 0x1409e8de0 (tools/tests/data/exe_weather_fog.tsv)
+// Emulator rows of the original's fog distance and blend functions (tools/tests/data/exe_weather_fog.tsv)
 TEST(WeatherFog, DistanceAndBlendMatchExeEmulatorVectors) {
     const auto rows = WxRows(MD_TOOLS_TEST_DATA "/exe_weather_fog.tsv");
     int nd = 0, nl = 0;
