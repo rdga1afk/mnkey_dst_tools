@@ -1,5 +1,7 @@
 #include "onepass.h"
+#include "grass_pass.h"
 #include "hub_spike.h"
+#include "town_foliage.h"
 #include "horizon_cull.h"
 #include "town_buildings.h"
 #include "ground_live_driver.h"
@@ -638,6 +640,24 @@ bool Enabled() {
     return on;
 }
 
+bool Grass() { static const bool v = getenv("MD_ONEPASS_GRASS") != nullptr; return v; }
+
+void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
+    if (!Grass() || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
+    md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+    static const bool ok = md::grasspass::InitOnePass(pass.OnePassShader(1, true, 6), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()));
+    if (!ok) return;
+    static const bool vs_only = getenv("MD_ONEPASS_GRASSVSONLY") != nullptr;
+    md::grasspass::DrawOnePass(rp, cmd, vp, cam, 1.f / 60.f, [](SDL_GPURenderPass* r, SDL_GPUCommandBuffer* c, void*) {
+        float sun[4], col[4], amb[4];
+        for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
+        amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
+        md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl);
+    }, nullptr, vs_only);
+    const SDL_Rect all = { 0, 0, g.dw, g.dh };
+    SDL_SetGPUScissor(rp, &all);
+}
+
 void RenderFrame(const MdCamera& cam, float aspect) {
     md::GpuDevice& dev = md::GpuDevice::Get();
     SceneRender& sr = SceneRender::Get();
@@ -649,6 +669,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     const int rung = Rung();
     if (!g.init) {
         g.init = true;
+        if (const char* e = getenv("MD_ONEPASS_FIF")) SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), (Uint32)atoi(e));   // pacing test (the engine sets 1)
         InitPipelines(dev.SDLDevice());
         InitNoise(dev.SDLDevice(), cmd);
         HubSpike::SetInstanced(true);
@@ -657,10 +678,22 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", rung, Layers());
     }
 
+    // MD_ONEPASS_CPULOG: render-thread milliseconds of this frame by step, one line a frame
+    static const bool cpulog = getenv("MD_ONEPASS_CPULOG") != nullptr;
+    double mark_ms[9] = {}; auto mark_t = std::chrono::steady_clock::now();
+    mark_ms[0] = std::chrono::duration<double, std::milli>(mark_t - t0).count();   // begin: fence of the frame slot, command buffer
+    auto mark = [&](int i) { const auto now = std::chrono::steady_clock::now(); mark_ms[i] += std::chrono::duration<double, std::milli>(now - mark_t).count(); mark_t = now; };
     sr.UpdateGraniteTerrain(cmd, cam, aspect);
     const MdCamera abs_cam = sr.GraniteAbsCam(cam);
     const Mat4 vp = abs_cam.ViewProjMatrix(aspect);
+    mark(1);
     TownBuildings::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
+    if (Grass()) {   // R15: the exe pager's blades (range 50 m, density 1); the medium objects of the streamer are not drawn here
+        static bool on = false;
+        if (!on) { on = true; TownFoliage::Get().SetGrassExe(true); TownFoliage::Get().SetEnabled(true, 100.f); TownFoliage::Get().SetGrass(true, 50.f, 1.f); }
+        TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
+    }
+    mark(2);
     if (!g.ground_tried) LoadGround(abs_cam.pos.x, abs_cam.pos.z);
     if (rung >= 10) InstallReady(dev.SDLDevice(), abs_cam);
 
@@ -692,7 +725,9 @@ void RenderFrame(const MdCamera& cam, float aspect) {
             SDL_EndGPUCopyPass(cp);
             sr.terrain_quadtree_renderer_.BakeLodNormals(cmd, sr.terrain_granite_hmap);
             g_nodes = lod;
+            mark(3);
             if (Tiles() && rung >= 11 && g.install_state == 1) UpdateTiles(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_);
+            mark(4);
             if (FogVolume() && g.fogvol_tex && g.install_state == 1) {   // F1: the fog volume of this view, before the scene pass
                 md::GroundLiveFogParams fp; md_onepass_install_fog(fp); md::GroundLiveDriver::Get().Pass().SetOnePassFog(fp);
                 SDL_GPUColorTargetInfo ct{}; ct.texture = g.fogvol_tex; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_STORE; ct.cycle = true;
@@ -716,9 +751,11 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     // blocking: a frame that is counted is a drawn one
     uint32_t w = 0, h = 0;
     SDL_GPUTexture* sc = nullptr;
+    mark(5);
     const auto wait0 = std::chrono::steady_clock::now();
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _wnd::ptr(), &sc, &w, &h)) sc = nullptr;
     const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait0).count();
+    mark(6);
     CountAcquire(sc != nullptr);
     if (!sc) { dev.SubmitFrame(cmd); return; }
     static const float scale = [] { const char* e = getenv("MD_ONEPASS_SCALE"); const float v = e ? (float)atof(e) : 1.f; return v >= 0.5f && v < 1.f ? v : 1.f; }();
@@ -766,7 +803,11 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         const float sun[8] = {};
         auto buildings = [&]() { if (CountMode()) return; TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
         if (rung >= 3) buildings();
+        static const bool grass_first = getenv("MD_ONEPASS_GRASSFIRST") != nullptr;   // order test: blades before the ground
+        const float gcam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
+        if (grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
+        if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
         if (rung >= 8 && !CountMode()) {
@@ -798,7 +839,10 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         return;
     }
 #endif
+    mark(7);
     dev.SubmitFrame(cmd);
+    mark(8);
+    if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8]);
 }
 
 }   // namespace onepass

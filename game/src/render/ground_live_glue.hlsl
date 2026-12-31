@@ -11,6 +11,11 @@ void gwGloss(inout GBuffer b, float value) { gwGlossValue = value; }
 #define writeMetalness gwSkip
 #define writeGloss gwGloss
 #endif
+#ifdef GW_GRASS   // DE-395 R15: the install's grass program in place of the ground material, shaded by the same light and fog
+#define grass_fs gr_orig_fs
+#define grass_vs gr_unused_vs
+#include "@DIR@deferred/foliage.hlsl"
+#endif
 #define main_vs ground_orig_vs
 #include "@VS@"
 #undef main_vs
@@ -95,6 +100,47 @@ float4 gwTex_ambientMap(float2 uv) { return tex2D(gwAmbientMap, uv); }
 #ifdef GW_ONEPASS   // vertex inputs = tools/shaders/terrain_quadtree_batched_lod.vert; light, fog and tonemap = tools/shaders/onepass_common.glsl
 uniform float4 gw_camWsOne;   // camera position in metres
 uniform float4 gw_originM, gw_sun, gw_sunCol, gw_ambCol;   // gw_originM as in the engine branch; gw_sun.xyz: to the sun
+// posU: the surface in the original's units, posM: in metres
+float4 gwShade(float4 fragCoord, float3 posU, float3 posM, GBuffer buffer)
+{
+#ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
+    gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
+    float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
+    float4x4 gwIdent = float4x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    float gwDepthOut;
+    float3 c = gwLightFs(fragCoord, fragCoord.xy * viewport.zw, posU - camU, gwAmbientMap, gwAmbientMap, gwAmbientMap, gwAmbientMap,
+        gw_sun.xyz, gw_sunCol, float4(farClip, 0.0, 0.0, 0.0), float4(1.0, 1.0, 1.0, gw_ambCol.x),
+        float4(1.0 / gw_ambCol.z, 1.0 / gw_ambCol.z, 0.5, 0.5), float3(camU.x, 0.0, camU.z), viewport, float4(0.0, 0.0, 0.0, 0.0), gwIdent,
+        gwIrradiance, gwSpecularity, float4(1.0, 1.0, 1.0, gw_ambCol.y), gwIdent, gwDepthOut).rgb;
+#else
+    float3 n = buffer.buf1.rgb * 2.0 - 1.0;
+    float3 c = buffer.buf0.rgb * (gw_ambCol.rgb + gw_sunCol.rgb * max(dot(n, gw_sun.xyz), 0.0));
+#endif
+#if defined(GW_ONEPASS_LIGHT) && defined(OWN_FOGVOL)   // 32 slices of 64 x 36 side by side, exponential in the view distance
+    float fd = min(length(posU - camU) / farClip, 0.99999) * farClip;
+    float ft = saturate(log(fd / md_fogVolDn) / log(farClip / md_fogVolDn)) * 31.0;
+    float f0 = floor(ft), f1 = min(f0 + 1.0, 31.0);
+    float2 suv = fragCoord.xy * viewport.zw;
+    float fu = clamp(suv.x, 0.5 / 64.0, 1.0 - 0.5 / 64.0);
+    float4 fa = lerp(md_fogVol.SampleLevel(Linear, float2((f0 + fu) / 32.0, suv.y), 0.0), md_fogVol.SampleLevel(Linear, float2((f1 + fu) / 32.0, suv.y), 0.0), ft - f0);
+    return float4((c * (1.0 - fa.a) + fa.rgb) * md_exposure, 1.0);
+#else
+    float3 p = posM;
+    float f = 1.0 - exp(-length(p - gw_camWsOne.xyz) * 0.00035 * exp(-max(posM.y - 100.0, 0.0) * 0.004));
+    return float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);
+#endif
+}
+#ifdef GW_GRASS
+uniform float md_threshold; uniform float3 md_cameraPos; uniform float md_waterHeightRel; uniform float md_wetness;
+sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2);
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0, [[vk::location(2)]] float4 worldPos : TEXCOORD1, out float4 gwColour : SV_Target0)
+{
+    GBuffer buffer;
+    gr_orig_fs(fragCoord, color, texCoord, worldPos, md_threshold, farClip, md_cameraPos, viewport, md_s0, md_s1, md_s2, md_waterHeightRel, md_wetness, buffer);
+    float3 posU = float3((worldPos.x - gw_originM.x) * gw_originM.w, worldPos.y * gw_originM.w, (worldPos.z - gw_originM.y) * gw_originM.w);
+    gwColour = gwShade(fragCoord, posU, worldPos.xyz, buffer);
+}
+#else
 void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TEXCOORD1, float vY : TEXCOORD2, out float4 gwColour : SV_Target0)
 {
     GBuffer buffer;
@@ -111,33 +157,9 @@ void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TE
         gw_wvp, gw_world, 0.0, gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData, gw_cameraPos, gw_cameraDir);
     ground_orig_fs(fragCoord, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV, buffer);
 #endif
-#ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
-    gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
-    float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
-    float4x4 gwIdent = float4x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
-    float gwDepthOut;
-    float3 c = gwLightFs(fragCoord, fragCoord.xy * viewport.zw, gw_position4.xyz - camU, gwAmbientMap, gwAmbientMap, gwAmbientMap, gwAmbientMap,
-        gw_sun.xyz, gw_sunCol, float4(farClip, 0.0, 0.0, 0.0), float4(1.0, 1.0, 1.0, gw_ambCol.x),
-        float4(1.0 / gw_ambCol.z, 1.0 / gw_ambCol.z, 0.5, 0.5), float3(camU.x, 0.0, camU.z), viewport, float4(0.0, 0.0, 0.0, 0.0), gwIdent,
-        gwIrradiance, gwSpecularity, float4(1.0, 1.0, 1.0, gw_ambCol.y), gwIdent, gwDepthOut).rgb;
-#else
-    float3 n = buffer.buf1.rgb * 2.0 - 1.0;
-    float3 c = buffer.buf0.rgb * (gw_ambCol.rgb + gw_sunCol.rgb * max(dot(n, gw_sun.xyz), 0.0));
-#endif
-#if defined(GW_ONEPASS_LIGHT) && defined(OWN_FOGVOL)   // 32 slices of 64 x 36 side by side, exponential in the view distance
-    float fd = min(length(gw_position4.xyz - camU) / farClip, 0.99999) * farClip;
-    float ft = saturate(log(fd / md_fogVolDn) / log(farClip / md_fogVolDn)) * 31.0;
-    float f0 = floor(ft), f1 = min(f0 + 1.0, 31.0);
-    float2 suv = fragCoord.xy * viewport.zw;
-    float fu = clamp(suv.x, 0.5 / 64.0, 1.0 - 0.5 / 64.0);
-    float4 fa = lerp(md_fogVol.SampleLevel(Linear, float2((f0 + fu) / 32.0, suv.y), 0.0), md_fogVol.SampleLevel(Linear, float2((f1 + fu) / 32.0, suv.y), 0.0), ft - f0);
-    gwColour = float4((c * (1.0 - fa.a) + fa.rgb) * md_exposure, 1.0);
-#else
-    float3 p = float3(vXZ.x, vY, vXZ.y);
-    float f = 1.0 - exp(-length(p - gw_camWsOne.xyz) * 0.00035 * exp(-max(vY - 100.0, 0.0) * 0.004));
-    gwColour = float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);
-#endif
+    gwColour = gwShade(fragCoord, gw_position4.xyz, float3(vXZ.x, vY, vXZ.y), buffer);
 }
+#endif
 #else
 void main(float4 fragCoord : SV_Position, out GBuffer buffer)
 {

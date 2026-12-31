@@ -3,6 +3,7 @@
 #include "kenshi_hlsl.h"
 #include "spirv_combine.h"
 #include <monkey_dust/render/gpu_sampler_texture.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,7 @@ struct State {
     std::string kd;
     Stage vs, fs;
     SDL_GPUGraphicsPipeline* pipe = nullptr;
+    SDL_GPUGraphicsPipeline* one = nullptr; SDL_GPUShader* one_fs = nullptr;   // the one-pass variant (one colour target, D32 depth)
     SDL_GPUSampler* smp = nullptr;
     GpuTexture none;                       // interiorClip: (0, 0, 0, 0) = no interior clip
     SDL_GPUBuffer *vbo = nullptr, *ibo = nullptr;
@@ -71,6 +73,43 @@ SDL_GPUBuffer* Upload(const void* data, uint32_t bytes, SDL_GPUBufferUsageFlags 
     SDL_EndGPUCopyPass(cp); SDL_SubmitGPUCommandBuffer(cb);
     SDL_ReleaseGPUTransferBuffer(S.dev, t);
     return b;
+}
+
+// wind phase += dt (s) x speed 0.3 x pi, wrapped at 2 pi; time = phase, frequency = 2.0 (the distribution), direction = wind (1, 0, 0) x sway length (wind factor x 3).
+Ub VertexUniforms(const float* view_proj, const float* cam, float dt) {
+    S.phase += dt * 0.3f * 3.14159265f; if (S.phase > 3.14159265f * 2.f) S.phase -= 3.14159265f * 2.f;
+    Ub vu(S.vs);
+    for (int c = 0; c < 4; ++c) vu.set("md_vp", view_proj + 4 * c, 4, c);
+    const float time = S.phase, freq = 2.0f * 10.f, dir[3] = { 3.0f / 10.f, 0.f, 0.f }, fade = 1000.f / 10.f, gh = 1.0f / 10.f;   // units -> metres
+    vu.set("md_time", &time, 1); vu.set("md_frequency", &freq, 1); vu.set("md_direction", dir, 3); vu.set("md_camPos", cam, 3); vu.set("md_fadeRange", &fade, 1); vu.set("md_grassHeight", &gh, 1);
+    return vu;
+}
+
+struct Drawn { int draws = 0, pages_seen = 0, pages_vis = 0; size_t blades = 0; };
+
+// every visible page of every run; bind_run(i) binds the run's textures
+template <class Bind> Drawn DrawPages(SDL_GPURenderPass* rp, const float* view_proj, Bind bind_run) {
+    int drawn = 0, pages_seen = 0, pages_vis = 0; size_t blades_vis = 0;
+    static const bool cull = !getenv("MD_GRASS_CULL") || getenv("MD_GRASS_CULL")[0] != '0';   // page culling is on; MD_GRASS_CULL=0 draws every page as before
+    size_t pg = 0;
+    for (size_t i = 0; i < S.mesh.runs.size() && i < S.tex.size(); ++i) {
+        const Run& r = S.mesh.runs[i];
+        const size_t pg0 = pg;
+        while (pg < S.mesh.pages.size() && S.mesh.pages[pg].run == (int)i) ++pg;
+        if (!r.index_count || !S.tex[i]->SDLTexture()) continue;
+        bind_run(i);
+        if (!cull) { SDL_DrawGPUIndexedPrimitives(rp, r.index_count, 1, r.first_index, 0, 0); ++drawn; pages_seen += (int)(pg - pg0); pages_vis += (int)(pg - pg0); for (size_t j = pg0; j < pg; ++j) blades_vis += S.mesh.pages[j].blades; continue; }
+        uint32_t first = 0, count = 0;    // consecutive visible pages are one draw
+        for (size_t j = pg0; j < pg; ++j) {
+            const md::grasspass::Page& P = S.mesh.pages[j]; ++pages_seen;
+            if (!md::world::PageVisible(view_proj, P.box)) continue;
+            ++pages_vis; blades_vis += P.blades;
+            if (count && first + count == P.first_index) count += P.index_count;
+            else { if (count) { SDL_DrawGPUIndexedPrimitives(rp, count, 1, first, 0, 0); ++drawn; } first = P.first_index; count = P.index_count; }
+        }
+        if (count) { SDL_DrawGPUIndexedPrimitives(rp, count, 1, first, 0, 0); ++drawn; }
+    }
+    return { drawn, pages_seen, pages_vis, blades_vis };
 }
 
 }  // namespace
@@ -194,12 +233,8 @@ void Record(const Frame& f) {
     dti.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE; dti.cycle = false;
     SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(f.cmd, cti, 3, &dti);
     if (!rp) return;
-    // wind phase += dt (s) x speed 0.3 x pi, wrapped at 2 pi; time = phase, frequency = 2.0 (the distribution), direction = wind (1, 0, 0) x sway length (wind factor x 3).
-    S.phase += f.dt * 0.3f * 3.14159265f; if (S.phase > 3.14159265f * 2.f) S.phase -= 3.14159265f * 2.f;
-    Ub vu(S.vs), fu(S.fs);
-    for (int c = 0; c < 4; ++c) vu.set("md_vp", f.view_proj + 4 * c, 4, c);
-    const float time = S.phase, freq = 2.0f * 10.f, dir[3] = { 3.0f / 10.f, 0.f, 0.f }, fade = 1000.f / 10.f, gh = 1.0f / 10.f;   // units -> metres
-    vu.set("md_time", &time, 1); vu.set("md_frequency", &freq, 1); vu.set("md_direction", dir, 3); vu.set("md_camPos", f.cam, 3); vu.set("md_fadeRange", &fade, 1); vu.set("md_grassHeight", &gh, 1);
+    const Ub vu = VertexUniforms(f.view_proj, f.cam, f.dt);
+    Ub fu(S.fs);
     const float thr = 0.6f, far1 = f.far_clip, vpt4[4] = { (float)f.w, (float)f.h, 1.f / (float)f.w, 1.f / (float)f.h }, wh = -1e5f, wet = 0.f, tol = 0.f;
     fu.set("md_threshold", &thr, 1); fu.set("md_farClip", &far1, 1); fu.set("md_cameraPos", f.cam, 3); fu.set("md_viewport", vpt4, 4); fu.set("md_waterHeightRel", &wh, 1); fu.set("md_wetness", &wet, 1); fu.set("md_depthTol", &tol, 1);
     SDL_BindGPUGraphicsPipeline(rp, S.pipe);
@@ -208,34 +243,60 @@ void Record(const Frame& f) {
     SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
     SDL_PushGPUFragmentUniformData(f.cmd, 0, fu.b.data(), (Uint32)fu.b.size());
     SDL_GPUViewport vp = { 0.f, 0.f, (float)f.w, (float)f.h, 0.f, 1.f }; SDL_SetGPUViewport(rp, &vp);
-    int drawn = 0, pages_seen = 0, pages_vis = 0; size_t blades_vis = 0;
-    static const bool cull = !getenv("MD_GRASS_CULL") || getenv("MD_GRASS_CULL")[0] != '0';   // page culling is on; MD_GRASS_CULL=0 draws every page as before
-    size_t pg = 0;
-    for (size_t i = 0; i < S.mesh.runs.size() && i < S.tex.size(); ++i) {
-        const Run& r = S.mesh.runs[i];
-        const size_t pg0 = pg;
-        while (pg < S.mesh.pages.size() && S.mesh.pages[pg].run == (int)i) ++pg;
-        if (!r.index_count || !S.tex[i]->SDLTexture()) continue;
+    const Drawn d = DrawPages(rp, f.view_proj, [&](size_t i) {
         SDL_GPUTextureSamplerBinding tb[4] = { { S.none.SDLTexture(), S.none.SDLSampler() }, { S.tex[i]->SDLTexture(), S.smp }, { S.tex[i]->SDLTexture(), S.smp }, { f.terrain_depth, S.none.SDLSampler() } };
         SDL_BindGPUFragmentSamplers(rp, 0, tb, 4);
-        if (!cull) { SDL_DrawGPUIndexedPrimitives(rp, r.index_count, 1, r.first_index, 0, 0); ++drawn; pages_seen += (int)(pg - pg0); pages_vis += (int)(pg - pg0); for (size_t j = pg0; j < pg; ++j) blades_vis += S.mesh.pages[j].blades; continue; }
-        uint32_t first = 0, count = 0;    // consecutive visible pages are one draw
-        for (size_t j = pg0; j < pg; ++j) {
-            const md::grasspass::Page& P = S.mesh.pages[j]; ++pages_seen;
-            if (!md::world::PageVisible(f.view_proj, P.box)) continue;
-            ++pages_vis; blades_vis += P.blades;
-            if (count && first + count == P.first_index) count += P.index_count;
-            else { if (count) { SDL_DrawGPUIndexedPrimitives(rp, count, 1, first, 0, 0); ++drawn; } first = P.first_index; count = P.index_count; }
-        }
-        if (count) { SDL_DrawGPUIndexedPrimitives(rp, count, 1, first, 0, 0); ++drawn; }
-    }
+    });
     SDL_EndGPURenderPass(rp);
-    static int logged = 0, last_vis = -1; if (logged++ % 600 == 0 || pages_vis != last_vis) fprintf(stderr, "[Grass] pass drew %d draws for %zu runs, cells visible %d of %d, blades drawn %zu of %zu\n", drawn, S.mesh.runs.size(), pages_vis, pages_seen, blades_vis, S.mesh.blades);
-    last_vis = pages_vis;
+    static int logged = 0, last_vis = -1; if (logged++ % 600 == 0 || d.pages_vis != last_vis) fprintf(stderr, "[Grass] pass drew %d draws for %zu runs, cells visible %d of %d, blades drawn %zu of %zu\n", d.draws, S.mesh.runs.size(), d.pages_vis, d.pages_seen, d.blades, S.mesh.blades);
+    last_vis = d.pages_vis;
+}
+
+bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour) {
+    if (S.one) return true;
+    if (!S.ready || !fragment_spv) return false;
+    size_t bytes = 0;
+    void* code = SDL_LoadFile(fragment_spv, &bytes);
+    if (!code) { fprintf(stderr, "[Grass] one pass: cannot read %s\n", fragment_spv); return false; }
+    SDL_GPUShaderCreateInfo si = {}; si.code = (const Uint8*)code; si.code_size = bytes; si.entrypoint = "main"; si.format = SDL_GPU_SHADERFORMAT_SPIRV; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    si.num_samplers = 16; si.num_uniform_buffers = 1;
+    S.one_fs = SDL_CreateGPUShader(S.dev, &si);
+    SDL_free(code);
+    if (!S.one_fs) { fprintf(stderr, "[Grass] one pass: %s\n", SDL_GetError()); return false; }
+    SDL_GPUVertexBufferDescription vb = {}; vb.slot = 0; vb.pitch = sizeof(Vertex); vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    SDL_GPUVertexAttribute va[3] = {};
+    va[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }; va[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, 12 }; va[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 16 };
+    SDL_GPUColorTargetDescription ct = {}; ct.format = colour;
+    SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = S.vs.sh; gi.fragment_shader = S.one_fs; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    gi.vertex_input_state.vertex_buffer_descriptions = &vb; gi.vertex_input_state.num_vertex_buffers = 1; gi.vertex_input_state.vertex_attributes = va; gi.vertex_input_state.num_vertex_attributes = 3;
+    gi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL; gi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    gi.depth_stencil_state.enable_depth_test = true; gi.depth_stencil_state.enable_depth_write = true; gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+    gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1; gi.target_info.has_depth_stencil_target = true; gi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    S.one = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
+    if (!S.one) fprintf(stderr, "[Grass] one pass pipeline: %s\n", SDL_GetError());
+    return S.one != nullptr;
+}
+
+void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only) {
+    if (!S.one || !S.vbo || !S.ibo) return;
+    const Ub vu = VertexUniforms(view_proj, cam, dt);
+    SDL_BindGPUGraphicsPipeline(rp, S.one);
+    SDL_GPUBufferBinding vb = { S.vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+    SDL_GPUBufferBinding ib = { S.ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_PushGPUVertexUniformData(cmd, 0, vu.b.data(), (Uint32)vu.b.size());
+    bind_shading(rp, cmd, user);
+    const SDL_Rect one_pixel = { 0, 0, 1, 1 };   // measurement: the vertex cost alone
+    if (vertices_only) SDL_SetGPUScissor(rp, &one_pixel);
+    DrawPages(rp, view_proj, [&](size_t i) {
+        SDL_GPUTextureSamplerBinding tb[3] = { { S.none.SDLTexture(), S.none.SDLSampler() }, { S.tex[i]->SDLTexture(), S.smp }, { S.tex[i]->SDLTexture(), S.smp } };
+        SDL_BindGPUFragmentSamplers(rp, 0, tb, 3);
+    });
 }
 
 void Shutdown() {
     if (!S.dev) return;
+    if (S.one) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one);
+    if (S.one_fs) SDL_ReleaseGPUShader(S.dev, S.one_fs);
     if (S.vbo) SDL_ReleaseGPUBuffer(S.dev, S.vbo);
     if (S.ibo) SDL_ReleaseGPUBuffer(S.dev, S.ibo);
     if (S.pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.pipe);
