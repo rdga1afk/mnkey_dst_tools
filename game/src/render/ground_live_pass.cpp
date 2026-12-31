@@ -318,7 +318,6 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
     if (kind == 5) defs = "#define DX11\n";
     if (kind == 6) defs += "#define GW_GRASS\n";   // install_light is set by the caller
-    if (kind == 6 && getenv("MD_ONEPASS_GRASSNOSPEC")) defs += "#define OWN_GRASS_NOSPEC\n";
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
     const bool own = (kind != 0 && kind != 6) || (install_light && own_material && !own_glue_.empty());
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";

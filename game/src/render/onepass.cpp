@@ -652,7 +652,7 @@ bool Enabled() {
 
 bool Grass() { static const bool v = getenv("MD_ONEPASS_GRASS") != nullptr; return v; }
 
-void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3], int part = 0) {
+void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
     if (!Grass() || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
     static const bool ok = md::grasspass::InitOnePass(pass.OnePassShader(1, true, 6), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()));
@@ -663,7 +663,7 @@ void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* 
         for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
         amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
         md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl);
-    }, nullptr, vs_only, part);
+    }, nullptr, vs_only);
     const SDL_Rect all = { 0, 0, g.dw, g.dh };
     SDL_SetGPUScissor(rp, &all);
 }
@@ -816,14 +816,9 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (rung >= 3) buildings();
         static const bool grass_first = !getenv("MD_ONEPASS_GRASSLAST");   // blades before the ground, which early depth then skips under them (MD_ONEPASS_GRASSLAST: the other order)
         const float gcam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
-        // G1: with the pre-pass the blades' depth goes before the ground and their colour after it
-        static const bool prepass = getenv("MD_ONEPASS_GRASSPREPASS") != nullptr;
-        if (grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam, prepass ? 1 : 0);
+        if (grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
-        if (!grass_first || prepass) {
-            if (prepass && rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
-            DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam, prepass && grass_first ? 2 : 0);
-        }
+        if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
         if (rung >= 8 && !CountMode()) {

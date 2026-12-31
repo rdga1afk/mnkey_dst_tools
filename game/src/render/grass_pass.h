@@ -48,7 +48,7 @@ void Record(const Frame& f);
 size_t Blades();
 // One-pass renderer (DE-395 R15): the same mesh and vertex program into a single colour target; bind_shading pushes the fragment constants and samplers, s0..s2 are rebound per run.
 bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour);
-void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only, int part = 0);   // part, with the depth pre-pass: 1 = depth, 2 = colour at equal depth, 0 = both
+void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only);
 void Shutdown();
 
 }  // namespace md::grasspass

@@ -24,7 +24,6 @@ struct State {
     Stage vs, fs;
     SDL_GPUGraphicsPipeline* pipe = nullptr;
     SDL_GPUGraphicsPipeline* one = nullptr; SDL_GPUShader* one_fs = nullptr;
-    SDL_GPUGraphicsPipeline* one_depth = nullptr; SDL_GPUGraphicsPipeline* one_equal = nullptr; Stage depth_fs; Stage mask_vs, mask_fs; SDL_GPUGraphicsPipeline* mask_pipe = nullptr; SDL_GPUSampler* mask_point = nullptr; std::vector<SDL_GPUTexture*> mask;   // MD_ONEPASS_GRASSPREPASS: depth of the blades first, then shading where the depth is equal   // the one-pass variant (one colour target, D32 depth)
     SDL_GPUSampler* smp = nullptr;
     GpuTexture none;                       // interiorClip: (0, 0, 0, 0) = no interior clip
     SDL_GPUBuffer *vbo = nullptr, *ibo = nullptr;
@@ -206,55 +205,6 @@ bool Init(SDL_GPUDevice* dev, const std::string& kd) {
 bool Ready() { return S.ready; }
 size_t Blades() { return S.mesh.blades; }
 
-namespace {
-void ReleaseMasks() {
-    for (SDL_GPUTexture* m : S.mask) if (m) SDL_ReleaseGPUTexture(S.dev, m);
-    S.mask.clear();
-}
-// MD_ONEPASS_GRASSMASK (G1b): one R8 texture with mips per sprite, holding its alpha
-void BuildMasks() {
-    if (!S.mask_pipe) {
-        if (!Build(S.mask_vs, MaskVsGlue(), {}, 'v', 0, "alpha mask vertex") || !Build(S.mask_fs, MaskGlue(), {}, 'f', 1, "alpha mask")) return;
-        SDL_GPUColorTargetDescription ct = {}; ct.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
-        SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = S.mask_vs.sh; gi.fragment_shader = S.mask_fs.sh; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1;
-        S.mask_pipe = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
-        SDL_GPUSamplerCreateInfo sm = {}; sm.min_filter = sm.mag_filter = SDL_GPU_FILTER_NEAREST; sm.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST; sm.max_lod = 32.f;
-        sm.address_mode_u = sm.address_mode_v = sm.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-        S.mask_point = SDL_CreateGPUSampler(S.dev, &sm);
-        if (!S.mask_pipe || !S.mask_point) { fprintf(stderr, "[Grass] alpha mask pipeline: %s\n", SDL_GetError()); return; }
-    }
-    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(S.dev);
-    if (!cmd) return;
-    size_t bytes = 0;
-    for (auto& t : S.tex) {
-        S.mask.push_back(nullptr);
-        if (!t->SDLTexture() || t->Width() <= 0 || t->Height() <= 0) continue;
-        int levels = 1;
-        while ((std::max(t->Width(), t->Height()) >> levels) > 0) ++levels;
-        SDL_GPUTextureCreateInfo ti = {}; ti.type = SDL_GPU_TEXTURETYPE_2D; ti.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-        ti.width = (Uint32)t->Width(); ti.height = (Uint32)t->Height(); ti.layer_count_or_depth = 1; ti.num_levels = (Uint32)levels;
-        S.mask.back() = SDL_CreateGPUTexture(S.dev, &ti);
-        if (!S.mask.back()) continue;
-        for (int l = 0; l < levels; ++l) {
-            const float mip[4] = { 1.f / (float)std::max(1, t->Width() >> l), 1.f / (float)std::max(1, t->Height() >> l), (float)l, 0.f };
-            bytes += (size_t)std::max(1, t->Width() >> l) * std::max(1, t->Height() >> l);
-            SDL_GPUColorTargetInfo out = {}; out.texture = S.mask.back(); out.mip_level = (Uint32)l; out.load_op = SDL_GPU_LOADOP_DONT_CARE; out.store_op = SDL_GPU_STOREOP_STORE;
-            SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &out, 1, nullptr);
-            if (!rp) break;
-            SDL_BindGPUGraphicsPipeline(rp, S.mask_pipe);
-            const SDL_GPUTextureSamplerBinding src = { t->SDLTexture(), S.mask_point };
-            SDL_BindGPUFragmentSamplers(rp, 0, &src, 1);
-            SDL_PushGPUFragmentUniformData(cmd, 0, mip, sizeof(mip));
-            SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
-            SDL_EndGPURenderPass(rp);
-        }
-    }
-    SDL_SubmitGPUCommandBuffer(cmd);
-    fprintf(stderr, "[Grass] alpha masks: %zu sprites, %zu KiB\n", S.mask.size(), bytes / 1024);
-}
-}  // namespace
-
 void SetMesh(Mesh&& m) {
     if (!S.ready) return;
     const uint64_t t0 = SDL_GetTicksNS();
@@ -262,7 +212,6 @@ void SetMesh(Mesh&& m) {
     if (S.ibo) { SDL_ReleaseGPUBuffer(S.dev, S.ibo); S.ibo = nullptr; }
     for (auto& t : S.tex) if (t) t->Shutdown();
     S.tex.clear();
-    ReleaseMasks();
     S.mesh = std::move(m);
     if (S.mesh.idx.empty()) return;
     S.vbo = Upload(S.mesh.verts.data(), (uint32_t)(S.mesh.verts.size() * sizeof(Vertex)), SDL_GPU_BUFFERUSAGE_VERTEX);
@@ -272,7 +221,6 @@ void SetMesh(Mesh&& m) {
         if (!t->InitFromFile((S.kd + "/" + (sp.rfind("./", 0) == 0 ? sp.substr(2) : sp)).c_str())) fprintf(stderr, "[Grass] texture missing: %s\n", sp.c_str());
         S.tex.push_back(std::move(t));
     }
-    if (getenv("MD_ONEPASS_GRASSMASK")) BuildMasks();
     fprintf(stderr, "[Grass] mesh: %zu blades, %zu verts, %zu indices, %zu runs, SetMesh %.1f ms\n", S.mesh.blades, S.mesh.verts.size(), S.mesh.idx.size(), S.mesh.runs.size(), (double)(SDL_GetTicksNS() - t0) / 1e6);
 }
 
@@ -326,28 +274,18 @@ bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour) {
     gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1; gi.target_info.has_depth_stencil_target = true; gi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     S.one = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
     if (!S.one) fprintf(stderr, "[Grass] one pass pipeline: %s\n", SDL_GetError());
-    if (S.one && getenv("MD_ONEPASS_GRASSPREPASS") && Build(S.depth_fs, DepthGlue(getenv("MD_ONEPASS_GRASSMASK") != nullptr), {}, 'f', 1, "one pass blade depth")) {
-        gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL; gi.depth_stencil_state.enable_depth_write = false;
-        S.one_equal = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
-        gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS; gi.depth_stencil_state.enable_depth_write = true;
-        gi.fragment_shader = S.depth_fs.sh; ct.blend_state.enable_color_write_mask = true; ct.blend_state.color_write_mask = 0;
-        S.one_depth = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
-        if (!S.one_equal || !S.one_depth) fprintf(stderr, "[Grass] one pass depth pipelines: %s\n", SDL_GetError());
-    }
     return S.one != nullptr;
 }
 
-void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only, int part) {
+void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only) {
     if (!S.one || !S.vbo || !S.ibo) return;
-    const bool split = S.one_depth && S.one_equal;
-    if (part == 1 && !split) return;
     static const bool still = getenv("MD_ONEPASS_GRASSSTILL") != nullptr;   // picture comparisons: no wind
-    const Ub vu = VertexUniforms(view_proj, cam, still || (part == 2 && split) ? 0.f : dt);   // the colour part keeps the wind phase of the depth part
+    const Ub vu = VertexUniforms(view_proj, cam, still ? 0.f : dt);
     SDL_BindGPUGraphicsPipeline(rp, S.one);
     SDL_GPUBufferBinding vb = { S.vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
     SDL_GPUBufferBinding ib = { S.ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     SDL_PushGPUVertexUniformData(cmd, 0, vu.b.data(), (Uint32)vu.b.size());
-    if (part != 1) bind_shading(rp, cmd, user);
+    bind_shading(rp, cmd, user);
     const SDL_Rect one_pixel = { 0, 0, 1, 1 };   // measurement: the vertex cost alone
     if (vertices_only) SDL_SetGPUScissor(rp, &one_pixel);
     auto bind_run = [&](size_t i) {
@@ -374,15 +312,6 @@ void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             SDL_DrawGPUIndexedPrimitives(rp, P.index_count, 1, P.first_index, 0, 0);
         }
     };
-    if (split) {
-        if (part != 2) {
-            SDL_BindGPUGraphicsPipeline(rp, S.one_depth);
-            draw([&](size_t i) { const SDL_GPUTextureSamplerBinding tb = { i < S.mask.size() && S.mask[i] ? S.mask[i] : S.tex[i]->SDLTexture(), S.smp }; SDL_BindGPUFragmentSamplers(rp, 0, &tb, 1); });
-            if (part == 1) return;
-        }
-        SDL_BindGPUGraphicsPipeline(rp, S.one_equal);
-        bind_shading(rp, cmd, user);
-    }
     draw(bind_run);
     if (n != last_vis) {
         size_t blades = 0;
@@ -396,14 +325,6 @@ void Shutdown() {
     if (!S.dev) return;
     if (S.one) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one);
     if (S.one_fs) SDL_ReleaseGPUShader(S.dev, S.one_fs);
-    if (S.one_depth) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one_depth);
-    if (S.one_equal) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one_equal);
-    if (S.depth_fs.sh) SDL_ReleaseGPUShader(S.dev, S.depth_fs.sh);
-    ReleaseMasks();
-    if (S.mask_pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.mask_pipe);
-    if (S.mask_point) SDL_ReleaseGPUSampler(S.dev, S.mask_point);
-    if (S.mask_vs.sh) SDL_ReleaseGPUShader(S.dev, S.mask_vs.sh);
-    if (S.mask_fs.sh) SDL_ReleaseGPUShader(S.dev, S.mask_fs.sh);
     if (S.vbo) SDL_ReleaseGPUBuffer(S.dev, S.vbo);
     if (S.ibo) SDL_ReleaseGPUBuffer(S.dev, S.ibo);
     if (S.pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.pipe);
