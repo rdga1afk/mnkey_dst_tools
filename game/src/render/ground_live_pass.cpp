@@ -34,6 +34,7 @@ bool GroundLivePass::Init(SDL_GPUDevice* dev, const std::string& kd) {
         for (const auto& e : std::filesystem::directory_iterator(dir + d))
             if (e.path().extension() == ".hlsl" && e.path().string() != vsf && e.path().string() != fsf) deps.push_back(e.path().string());
     rep("@GB@", dir + "deferred/gbuffer.hlsl");
+    for (size_t at; (at = glue.find("@DIR@")) != std::string::npos;) glue.replace(at, 5, dir);
     one_glue_ = glue; one_deps_ = deps;
     hlsl::Compiled vc;
     if (!hlsl::Compile(kVert, {}, 'v', vc)) { MD_LOG(MD_LOG_WARNING, "ground live: vertex: %s", vc.log.c_str()); return false; }
@@ -298,31 +299,36 @@ void GroundLivePass::FillGroup(Variant& v, const GroundLiveFrame& f, const Groun
     { if (grp.layer_bias && grp.cls > 0 && biased_[grp.cls - 1]) for (int i : { 0, 1, 6, 7, 8, 9, 10, 11 }) tb[i].sampler = biased_[grp.cls - 1]; }   // B2: the old path's layer lod bias at distance
 }
 
-const char* GroundLivePass::OnePassShader(int biomes) {
+const char* GroundLivePass::OnePassShader(int biomes, bool install_light) {
     if (biomes < 1 || biomes > 4 || one_glue_.empty()) return nullptr;
-    std::string& path = one_path_[biomes - 1];
+    const int at = biomes - 1 + (install_light ? 4 : 0);
+    std::string& path = one_path_[at];
     if (!path.empty()) return path.c_str();
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
+    if (install_light) defs += "#define GW_ONEPASS_LIGHT\n";
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
     hlsl::Compiled fc;
     if (!hlsl::Compile(defs + one_glue_, one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) return nullptr;
-    Variant& v = one_[biomes - 1]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
+    Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
     for (const auto& u : mem) v.mem.push_back({ u.name, { u.offset, u.array_stride } });
     hlsl::RegisterForPipeline(fc);
     path = fc.cache_path;
     return path.c_str();
 }
 
-void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4]) {
+void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light) {
     if (g.biome_count < 1 || g.biome_count > 4) return;
-    Variant& v = one_[g.biome_count - 1];
-    SDL_GPUTextureSamplerBinding tb[kSamplers];
+    Variant& v = one_[g.biome_count - 1 + (light ? 4 : 0)];
+    SDL_GPUTextureSamplerBinding tb[kOnePassSamplers];
     FillGroup(v, f, g, w, h, tb);
+    for (int i = kSamplers; i < kOnePassSamplers; ++i) tb[i] = { f.interior, linear_ };
+    tb[12] = { f.interior, linear_ }; tb[13] = tb[14] = tb[12];
+    if (light) { tb[12] = { light->ambient_map, light->ambient_smp ? light->ambient_smp : linear_ }; tb[13] = { light->irr_cube, light->irr_smp ? light->irr_smp : linear_ }; tb[14] = { light->spec_cube, light->spec_smp ? light->spec_smp : linear_ }; }
     SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
     const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
-    SDL_BindGPUFragmentSamplers(rp, 0, tb, kSamplers);
+    SDL_BindGPUFragmentSamplers(rp, 0, tb, light ? kOnePassSamplers : 12);
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
 

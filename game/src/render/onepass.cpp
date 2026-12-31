@@ -30,6 +30,8 @@ extern bool  g_terrain_lod;
 extern int   g_terrain_lod_mode, g_terrain_lod_plugin_ramp, g_terrain_lod_patch;
 extern float g_terrain_lod_near_px, g_terrain_lod_far_px, g_terrain_lod_near_dist, g_terrain_lod_far_dist;
 
+bool md_onepass_install_light(md::GroundLiveLightParams& out);   // npc_render_draw_scene.cpp
+
 namespace onepass {
 namespace {
 
@@ -52,12 +54,13 @@ struct State {
     GpuPipeline install;
     md::GroundLiveFrame gf;
     md::GroundLiveGroup gg;
+    md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
 };
 State g;
 
 int Rung() {
-    static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(10, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
+    static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(11, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
     return r;
 }
 
@@ -217,7 +220,8 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
     for (float& x : dir) x /= len > 0.f ? len : 1.f;
     if (g.install_state == 0) {
         g.install_state = -1;
-        const char* spv = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg) ? d.Pass().OnePassShader(g.gg.biome_count) : nullptr;
+        const char* spv = d.OnePassInputs(dev, cam[0], cam[2], cam, dir, g.gf, g.gg) ? d.Pass().OnePassShader(g.gg.biome_count, Rung() >= 11) : nullptr;
+        if (Rung() >= 11 && !md_onepass_install_light(g.gl)) { spv = nullptr; fprintf(stderr, "[onepass] ERROR install light inputs not ready\n"); }
         if (spv) {
             GpuPipeline::Desc t;
             t.layout.count = 0;
@@ -225,7 +229,7 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.has_depth_target = true;
             t.vert_uniform_bufs = 1; t.vert_samplers = 5;
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
-            t.frag_uniform_bufs = 1; t.frag_samplers = md::GroundLivePass::kOnePassSamplers;
+            t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
             if (g.install.Create(t)) g.install_state = 1;
         }
         fprintf(stderr, "[onepass] install ground program: %s, %d biomes, colour map %s\n", g.install_state == 1 ? "ready" : "ERROR FAILED", g.gg.biome_count, gsb[0].texture ? "yes" : "no");
@@ -243,7 +247,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         const LightSystem& ls = LightSystem::Get();
         const float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
         SDL_BindGPUGraphicsPipeline(rp, g.install.SDLPipeline());
-        md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, sun, col, amb);
+        if (Rung() >= 11 && md_onepass_install_light(g.gl)) {
+            const float isun[4] = { g.gl.sun_dir[0], g.gl.sun_dir[1], g.gl.sun_dir[2], 0.f }, iamb[4] = { g.gl.env_w, g.gl.ambient_w, g.gl.world_extent, 0.f };
+            md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, isun, g.gl.sun_colour, iamb, &g.gl);
+        } else md::GroundLiveDriver::Get().Pass().OnePassBind(rp, cmd, g.gf, g.gg, g.dw, g.dh, sun, col, amb, nullptr);
         sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
         return;
     }

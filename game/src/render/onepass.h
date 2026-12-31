@@ -2,7 +2,8 @@
 // DE-395 (PR #234, 8239254808): measuring renderer. One render pass, one colour target + D32, straight to the swapchain at scale 1.0.
 // MD_ONEPASS=1 replaces the frame; MD_ONEPASS_RUNG=0..8 picks the ladder rung (default 8):
 // 0 clear + present, 1 + one full-screen texture copy (stand-alone, not part of 2..8), 2 terrain + buildings flat, 3 front-to-back + buildings first,
-// 4 ground textures (MD_ONEPASS_LAYERS=1: 2 samples; default 3 layers + blend map, 7 samples), 5 building textures, 6 light, 7 fog + tonemap, 8 sky, 10 the ground drawn by the install's terrain program.
+// 4 ground textures (MD_ONEPASS_LAYERS=1: 2 samples; default 3 layers + blend map, 7 samples), 5 building textures, 6 light, 7 fog + tonemap, 8 sky, 10 the ground drawn by the install's terrain program,
+// 11 = 10 lit by the install's main light.
 struct MdCamera;
 
 namespace onepass {

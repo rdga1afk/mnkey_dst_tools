@@ -5,9 +5,11 @@
 #include "@GB@"
 void gwAlbedo(inout GBuffer b, float3 rgb, float2 screenPos) { b.buf0 = float4(rgb, 1.0); }
 void gwSkip(inout GBuffer b, float value) {}
+static float gwGlossValue = 0.0;
+void gwGloss(inout GBuffer b, float value) { gwGlossValue = value; }
 #define writeAlbedo gwAlbedo
 #define writeMetalness gwSkip
-#define writeGloss gwSkip
+#define writeGloss gwGloss
 #endif
 #define main_vs ground_orig_vs
 #include "@VS@"
@@ -61,6 +63,31 @@ uniform float4x4 gw_world;
 uniform float4 gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData;   // from the biome record / the map rectangles (re/re_/skyx/ground_packer.md)
 uniform float3 gw_cameraPos, gw_cameraDir;
 
+#ifdef GW_ONEPASS_LIGHT   // R11: the install's main light (deferred/deferred.hlsl main_fs, no shadow variant) called in the same program; its buffer reads return the values above, its text is untouched
+#include "@DIR@common/constants.hlsl"
+#include "@DIR@common/lightingFunctions.hlsl"
+#include "@DIR@common/shadowFunctions.hlsl"
+#include "@DIR@common/rtwshadows.hlsl"
+sampler2D gwAmbientMap : register(s12);
+samplerCUBE gwIrradiance : register(s13);
+samplerCUBE gwSpecularity : register(s14);
+static float4 gwT0, gwT1, gwT2;
+static float3 gwAlb;
+float4 gwTex_gBuf0(float2 uv) { return gwT0; }
+float4 gwTex_gBuf1(float2 uv) { return gwT1; }
+float4 gwTex_gBuf2(float2 uv) { return gwT2; }
+float4 gwTex_ambientMap(float2 uv) { return tex2D(gwAmbientMap, uv); }
+#define decodePixel(buf, uv, vpt, pix) gwAlb
+#define tex2D(smp, uv) gwTex_##smp(uv)
+#define main_fs gwLightFs
+#define main_vs gwLightVs
+#include "@DIR@deferred/deferred.hlsl"
+#undef main_fs
+#undef main_vs
+#undef tex2D
+#undef decodePixel
+#endif
+
 #ifdef GW_ONEPASS   // vertex inputs = tools/shaders/terrain_quadtree_batched_lod.vert; light, fog and tonemap = tools/shaders/onepass_common.glsl
 uniform float4 gw_camWsOne;   // camera position in metres
 uniform float4 gw_originM, gw_sun, gw_sunCol, gw_ambCol;   // gw_originM as in the engine branch; gw_sun.xyz: to the sun
@@ -72,8 +99,19 @@ void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TE
     ground_orig_vs(float4(gw_position4.xyz, 1.0), gw_normal4.xyz.yzx, gw_normal4.xyz.yzx, oPos, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV,
         gw_wvp, gw_world, 0.0, gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData, gw_cameraPos, gw_cameraDir);
     ground_orig_fs(fragCoord, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV, buffer);
+#ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
+    gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
+    float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
+    float4x4 gwIdent = float4x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    float gwDepthOut;
+    float3 c = gwLightFs(fragCoord, fragCoord.xy * viewport.zw, gw_position4.xyz - camU, gwAmbientMap, gwAmbientMap, gwAmbientMap, gwAmbientMap,
+        gw_sun.xyz, gw_sunCol, float4(farClip, 0.0, 0.0, 0.0), float4(1.0, 1.0, 1.0, gw_ambCol.x),
+        float4(1.0 / gw_ambCol.z, 1.0 / gw_ambCol.z, 0.5, 0.5), float3(camU.x, 0.0, camU.z), viewport, float4(0.0, 0.0, 0.0, 0.0), gwIdent,
+        gwIrradiance, gwSpecularity, float4(1.0, 1.0, 1.0, gw_ambCol.y), gwIdent, gwDepthOut).rgb;
+#else
     float3 n = buffer.buf1.rgb * 2.0 - 1.0;
     float3 c = buffer.buf0.rgb * (gw_ambCol.rgb + gw_sunCol.rgb * max(dot(n, gw_sun.xyz), 0.0));
+#endif
     float3 p = float3(vXZ.x, vY, vXZ.y);
     float f = 1.0 - exp(-length(p - gw_camWsOne.xyz) * 0.00035 * exp(-max(vY - 100.0, 0.0) * 0.004));
     gwColour = float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);

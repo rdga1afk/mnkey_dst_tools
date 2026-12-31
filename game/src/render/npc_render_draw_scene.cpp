@@ -1110,3 +1110,16 @@ void NpcRender::DrawGroundResolve(FrameCtx& fc, const MdCamera& cam, SDL_GPURend
         sr.terrain);
 }
 
+// DE-395 R11: the inputs of the install light for the one-pass renderer, the same values the ground pass block above gives GroundLivePass::Light
+bool md_onepass_install_light(md::GroundLiveLightParams& out) {
+    SceneRender& sr = SceneRender::Get();
+    const auto* k = UpdateKLight();
+    if (!k || !sr.terrain.KenshiLightCubesReady() || !sr.terrain.AmbientMapReady()) return false;
+    for (int i = 0; i < 3; ++i) out.sun_dir[i] = k->sun_dir[i];
+    for (int i = 0; i < 4; ++i) out.sun_colour[i] = k->sun_colour[i];
+    out.env_w = k->params[0]; out.ambient_w = k->params[1];
+    out.ambient_map = sr.terrain.AmbientMapTexture(); out.ambient_smp = sr.terrain.AmbientMapSampler();
+    out.irr_cube = sr.terrain.KenshiIrradianceCube(); out.irr_smp = sr.terrain.KenshiIrradianceSampler();
+    out.spec_cube = sr.terrain.KenshiSpecularityCube(); out.spec_smp = sr.terrain.KenshiSpecularitySampler();
+    return true;
+}
