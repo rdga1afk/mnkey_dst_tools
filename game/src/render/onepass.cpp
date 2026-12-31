@@ -70,13 +70,14 @@ struct TileClass { int side, cap, used, levels; SDL_GPUTexture* albedo; SDL_GPUT
 TileClass g_tc[5] = { { 64, 1200 }, { 128, 600 }, { 256, 220 }, { 512, 80 }, { 1024, 16 } };   // layers per class (MD_ONEPASS_TILECAPS=a,b,c,d,e)
 struct TileSlot { float ox, oz, size; uint32_t frame; };
 TileSlot g_slot[5][2048];
-struct NodeTile { uint8_t cls, boosted; uint16_t layer; bool cliff; };
+struct NodeTile { uint8_t cls, boosted; uint16_t layer; bool cliff, live, coarse; };   // live: no tile yet, drawn by the material program; coarse: the tile is a smaller class than wanted
 bool CliffLive() { static const bool v = getenv("MD_ONEPASS_CLIFFLIVE") != nullptr; return v; }   // steep nodes: cliffs sampled at draw instead of a bigger tile
 double g_extra_mtex = 0.0;   // texels the steep-node rule adds, last frame
 NodeTile g_node_tile[md::TerrainLodTree::kMaxNodes];
 uint32_t g_tile_frame = 0;
 const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
 int g_baked = 0;
+long g_stat_live = 0, g_stat_coarse = 0, g_stat_want[5] = {};
 
 int FindTile(int c, const md::TerrainLodNode& n) {
     for (int i = 0; i < g_tc[c].used; ++i) if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size) return i;
@@ -127,6 +128,12 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     const float hmv[4] = { hm.HeightMin(), hm.HeightMax(), hm.WorldExtent(), (float)hm.Resolution() };
     ++g_tile_frame;
     g_extra_mtex = 0.0;
+    // bake budget in million texels a frame (all mips), 0 = bake everything wanted at once
+    static const float budget = getenv("MD_ONEPASS_BUDGET") ? (float)atof(getenv("MD_ONEPASS_BUDGET")) * 1e6f : 0.f;
+    static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
+    struct Want { float pri; int node, group, cls; };
+    static Want want_list[md::TerrainLodTree::kMaxNodes];
+    int nwant = 0;
     int k = 0, first = 0;
     for (int i = 0; i < count; ++i) {
         while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
@@ -138,30 +145,54 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         const bool is_steep = (n.y_max - n.y_min) > steep * n.size, cliff = CliffLive() && is_steep;
         const bool boosted = !CliffLive() && c < 4 && is_steep;
         if (boosted) { g_extra_mtex += 0.75e-6 * g_tc[c + 1].side * g_tc[c + 1].side; ++c; }
+        // the tile it has now: the wanted class or bigger, else the biggest smaller one
         int layer = -1, got = c;
         for (int up = c; up < 5 && layer < 0; ++up) if ((layer = FindTile(up, n)) >= 0) got = up;
-        if (layer < 0) {
-            // the wanted class, else the nearest one with a free or stale layer (never one drawn this frame)
-            const int order[9] = { c, c - 1, c + 1, c - 2, c + 2, c - 3, c + 3, c - 4, c + 4 };
-            for (int o = 0; o < 9 && layer < 0; ++o) {
-                const int cl = order[o];
-                if (cl < 0 || cl > 4) continue;
-                TileClass& t = g_tc[cl];
-                if (t.used < t.cap) { layer = t.used++; got = cl; break; }
-                int old = 0; for (int j = 1; j < t.cap; ++j) if (g_slot[cl][j].frame < g_slot[cl][old].frame) old = j;
-                if (g_slot[cl][old].frame != g_tile_frame) { layer = old; got = cl; }
-            }
-            if (layer < 0) { static int warned = 0; if (!warned++) fprintf(stderr, "[onepass] ERROR tile cache full\n"); layer = 0; got = c; }
-            TileClass& t = g_tc[got];
-            g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, 0 };
-            const float tile[4] = { n.origin_x, n.origin_z, n.size, (float)t.side };
-            static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
-            if (!stop_after || g_tile_frame <= stop_after) { BakeTile(cmd, nodes[i], i, g.groups[k], t, layer, cliff); ++g_baked; }
-        }
-        g_slot[got][layer].frame = g_tile_frame;
-        g_node_tile[i] = { (uint8_t)got, (uint8_t)(boosted ? 2 : 1), (uint16_t)layer, cliff };
+        for (int down = c - 1; down >= 0 && layer < 0; --down) if ((layer = FindTile(down, n)) >= 0) got = down;
+        ++g_stat_want[c];
+        const bool have = layer >= 0, coarse = have && got < c;
+        if (have) g_slot[got][layer].frame = g_tile_frame;
+        g_node_tile[i] = { (uint8_t)(have ? got : c), (uint8_t)(boosted ? 2 : 1), (uint16_t)(have ? layer : 0), cliff, !have, coarse };
+        // missing tiles first, then the coarse ones, each the nearer (the larger wanted) first
+        if (!have || coarse) want_list[nwant++] = { (have ? 0.f : 1e7f) + want, i, k, c };
     }
-    if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] extra %.1f M texels; tiles baked %d, held %d %d %d %d %d\n", g_extra_mtex, g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
+    std::sort(want_list, want_list + nwant, [](const Want& a, const Want& b) { return a.pri > b.pri; });
+    float spent = 0.f;
+    for (int w = 0; w < nwant; ++w) {
+        const int i = want_list[w].node, c = want_list[w].cls;
+        const md::TerrainLodNode& n = nodes[i];
+        const bool missing = g_node_tile[i].live;
+        const float cost = (float)g_tc[c].side * (float)g_tc[c].side * 1.34f;
+        if (budget > 0.f && spent > 0.f && spent + cost > budget) continue;   // a smaller request further down may still fit
+        if (stop_after && g_tile_frame > stop_after) break;
+        // the wanted class, else the nearest one with a free or stale layer (never one drawn this frame)
+        int layer = -1, got = c;
+        const int order[9] = { c, c - 1, c + 1, c - 2, c + 2, c - 3, c + 3, c - 4, c + 4 };
+        for (int o = 0; o < 9 && layer < 0; ++o) {
+            const int cl = order[o];
+            if (cl < 0 || cl > 4) continue;
+            if (!missing && cl <= g_node_tile[i].cls) continue;   // an upgrade has to be bigger than what it has
+            TileClass& t = g_tc[cl];
+            if (t.used < t.cap) { layer = t.used++; got = cl; break; }
+            int old = 0; for (int j = 1; j < t.cap; ++j) if (g_slot[cl][j].frame < g_slot[cl][old].frame) old = j;
+            if (g_slot[cl][old].frame != g_tile_frame) { layer = old; got = cl; }
+        }
+        if (layer < 0) continue;
+        TileClass& t = g_tc[got];
+        g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, g_tile_frame };
+        BakeTile(cmd, n, i, g.groups[want_list[w].group], t, layer, g_node_tile[i].cliff);
+        ++g_baked;
+        spent += (float)t.side * (float)t.side * 1.34f;
+        g_node_tile[i].cls = (uint8_t)got; g_node_tile[i].layer = (uint16_t)layer; g_node_tile[i].live = false; g_node_tile[i].coarse = got < c;
+    }
+    int frame_live = 0;
+    for (int i = 0; i < count; ++i) { frame_live += g_node_tile[i].live; g_stat_coarse += g_node_tile[i].coarse; }
+    g_stat_live += frame_live;
+    static bool filled = false;   // from an empty cache (start or teleport): frames until every node has a tile
+    if (!filled && count > 0 && frame_live == 0) { filled = true; fprintf(stderr, "[onepass] every node has a tile after %u frames\n", g_tile_frame); }
+    if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] nodes a frame without a tile %.1f, coarse %.1f\n", g_stat_live / 100.0, g_stat_coarse / 100.0); g_stat_live = g_stat_coarse = 0;
+        fprintf(stderr, "[onepass] wanted a frame by side 64..1024: %.0f %.0f %.0f %.0f %.0f\n", g_stat_want[0] / 100.0, g_stat_want[1] / 100.0, g_stat_want[2] / 100.0, g_stat_want[3] / 100.0, g_stat_want[4] / 100.0); for (long& v : g_stat_want) v = 0;
+        fprintf(stderr, "[onepass] extra %.1f M texels; tiles baked %d, held %d %d %d %d %d\n", g_extra_mtex, g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
 }
 
 int Rung() {
@@ -359,6 +390,10 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
             GroundDepthState(t);
             if (Tiles()) {   // one draw program (the biomes are in the tile), one bake program per biome count
+                const char* lspv = d.Pass().OnePassShader(n, Rung() >= 11);   // a node without a tile yet is drawn by the material program
+                GpuPipeline::Desc lv = t;
+                lv.frag_spv_path = lspv;
+                ok = ok && lspv && g.install[n - 1].Create(lv);
                 t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2;
                 if (n == 1) ok = g.tile_draw[0].Create(t);
                 if (CliffLive()) {
@@ -438,8 +473,19 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             for (int i = 0; i < count; ++i) {
                 while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
                 const TileClass& t = g_tc[g_node_tile[i].cls];
-                const bool cliff = g_node_tile[i].cliff && g.groups[k].biome_count >= 1 && g.groups[k].biome_count <= 4;
-                const int prog = cliff ? 1 + k : 0;
+                const bool group_ok = g.groups[k].biome_count >= 1 && g.groups[k].biome_count <= 4;
+                const bool live = g_node_tile[i].live && group_ok, cliff = !live && g_node_tile[i].cliff && group_ok;
+                const int prog = live ? 101 + k : cliff ? 1 + k : 0;
+                if (live) {
+                    if (prog != bound_prog) {
+                        SDL_BindGPUGraphicsPipeline(rp, g.install[g.groups[k].biome_count - 1].SDLPipeline());
+                        pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr);
+                        bound_prog = prog; bound_cls = -1;
+                    }
+                    if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
+                    else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
+                    continue;
+                }
                 if (prog != bound_prog || bound_cls != g_node_tile[i].cls) {   // without cliffs one program serves every node: the biomes are in the tile
                     const md::GroundLiveGroup& grp = cliff ? g.groups[k] : g.gg1;
                     if (prog != bound_prog) SDL_BindGPUGraphicsPipeline(rp, (cliff ? g.tile_cliff[grp.biome_count - 1] : g.tile_draw[0]).SDLPipeline());
@@ -448,7 +494,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
                 }
                 const float tile[4] = { g_nodes[i].origin_x, g_nodes[i].origin_z, g_nodes[i].size, (float)t.side };
                 static const bool one_tile = getenv("MD_ONEPASS_ONETILE") != nullptr;   // cost split: every node samples layer 0 of its class
-                pass.OnePassTile(cmd, tile, one_tile ? 0 : g_node_tile[i].layer, (float)g_node_tile[i].boosted);
+                pass.OnePassTile(cmd, tile, one_tile ? 0 : g_node_tile[i].layer, (float)g_node_tile[i].boosted, g_node_tile[i].coarse ? 1.f : 0.f);
                 if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
                 else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
             }

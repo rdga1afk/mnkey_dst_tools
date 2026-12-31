@@ -353,8 +353,8 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
 
-void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost) {
-    const float u[8] = { tile[0], tile[1], tile[2], tile[3], (float)layer, boost, 0.f, 0.f };
+void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost, float coarse) {
+    const float u[8] = { tile[0], tile[1], tile[2], tile[3], (float)layer, boost, coarse, 0.f };
     SDL_PushGPUFragmentUniformData(cmd, 1, u, sizeof(u));
 }
 

@@ -114,7 +114,7 @@ public:
     const char* OnePassShader(int biomes, bool install_light, int kind = 0);
     void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
                      SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr, bool cliffs = false);   // cliffs: the steep-node tile variant of the group   // both set: the tile variant
-    void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost = 1.f);   // boost: the extra tile size of a steep node   // after OnePassBind of the tile variant: the node's tile
+    void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost = 1.f, float coarse = 0.f);   // boost: the extra tile size of a steep node   // after OnePassBind of the tile variant: the node's tile
     // textures and uniforms of the bake variant (kind 2): the caller draws the node's mesh from above into the tile's two targets
     void OnePassBakeBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int side, bool no_cliffs = false);
     static constexpr int kOnePassSamplers = 15, kTileSamplers = 16;
