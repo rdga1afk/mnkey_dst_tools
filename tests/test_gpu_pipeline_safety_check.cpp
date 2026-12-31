@@ -88,3 +88,16 @@ TEST(GpuPipelineSafetyCheck, GraphicsAllowsFragSamplerAloneNoVertStorageBuf) {
     const char* reason = nullptr;
     EXPECT_TRUE(ValidateGraphicsPipelineDesc(desc, &reason));
 }
+
+// pipelines with one name and two SPIR-V files are two pipelines (DE-395: they shared one, and a biome-count program drew for all counts)
+TEST(GpuPipelineCacheKey, SpirvFileIsPartOfTheKey) {
+    GpuPipeline::Desc a;
+    a.vert_path = "v"; a.frag_path = "same_name";
+    a.frag_spv_path = "one.spv";
+    GpuPipeline::Desc b = a;
+    EXPECT_EQ(GpuPipeline::CacheKey(a, 7u), GpuPipeline::CacheKey(b, 7u));
+    b.frag_spv_path = "two.spv";
+    EXPECT_NE(GpuPipeline::CacheKey(a, 7u), GpuPipeline::CacheKey(b, 7u));
+    b = a; b.vert_spv_path = "other_vertex.spv";
+    EXPECT_NE(GpuPipeline::CacheKey(a, 7u), GpuPipeline::CacheKey(b, 7u));
+}
