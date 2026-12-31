@@ -111,6 +111,10 @@ public:
     // DE-395 R10 (one-pass renderer): the same original programs run on the terrain geometry itself, lit and written to one colour target. The shader for
     // 1..4 biomes is compiled on first use (returns the SPIR-V file of the cache), OnePassBind sets its uniforms and textures inside an open pass.
     // kind 0: the material program; 1: the program that draws from a baked ground tile; 2: the program that bakes one; 3: draws a steep node (tile plus live cliffs); 4: bakes a steep node's tile (no cliffs). DE-395 D1, own program only
+    // DE-395 F1: the fog volume atlas (onepass_fogvol.hlsl): the pass builds it each frame into a target of kFogVolW x kFogVolH, the tile program reads it
+    static constexpr int kFogVolW = 64 * 32, kFogVolH = 36;
+    void SetOnePassFogVolume(SDL_GPUTexture* t) { one_fogvol_ = t; }
+    void OnePassFogVolDraw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const float rays[3][4]);   // the pipeline is bound by the caller; rays: at the full-screen triangle's corners
     void SetOnePassFog(const GroundLiveFogParams& p) { one_fog_ = p; }   // DE-395 R12: used by programs that have the fog uniforms
     const char* OnePassShader(int biomes, bool install_light, int kind = 0);
     void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
@@ -127,7 +131,7 @@ private:
         unsigned ub_size = 0;
     };
     SDL_GPUSampler* aniso_ = nullptr; SDL_GPUSampler* tile_aniso_ = nullptr; SDL_GPUSampler* tile_clamp_ = nullptr;   // the tile bake; a draw test
-    GroundLiveFogParams one_fog_; Variant one_[24]; std::string one_glue_, own_glue_, one_path_[24]; std::vector<std::string> one_deps_;
+    GroundLiveFogParams one_fog_; void SetOneFog(Variant& v); SDL_GPUTexture* one_fogvol_ = nullptr; Variant one_[25]; std::string one_glue_, own_glue_, fogvol_glue_, one_path_[25]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };

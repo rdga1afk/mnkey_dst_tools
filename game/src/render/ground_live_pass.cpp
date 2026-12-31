@@ -39,6 +39,8 @@ bool GroundLivePass::Init(SDL_GPUDevice* dev, const std::string& kd) {
     {   // DE-395 B: our own combined ground + light program (private main repo, loaded by path)
         own_glue_ = ReadAll(DataPath("game/src/render/onepass_ground.hlsl"));
         for (size_t at; (at = own_glue_.find("@DIR@")) != std::string::npos;) own_glue_.replace(at, 5, dir);
+        fogvol_glue_ = ReadAll(DataPath("game/src/render/onepass_fogvol.hlsl"));
+        for (size_t at; (at = fogvol_glue_.find("@DIR@")) != std::string::npos;) fogvol_glue_.replace(at, 5, dir);
     }
     hlsl::Compiled vc;
     if (!hlsl::Compile(kVert, {}, 'v', vc)) { MD_LOG(MD_LOG_WARNING, "ground live: vertex: %s", vc.log.c_str()); return false; }
@@ -305,7 +307,7 @@ void GroundLivePass::FillGroup(Variant& v, const GroundLiveFrame& f, const Groun
 
 const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int kind) {
     if (biomes < 1 || biomes > 4 || one_glue_.empty() || (kind && own_glue_.empty())) return nullptr;
-    const int at = biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : kind == 3 ? 16 : kind == 4 ? 20 : install_light ? 4 : 0);
+    const int at = kind == 5 ? 24 : biomes - 1 + (kind == 1 ? 8 : kind == 2 ? 12 : kind == 3 ? 16 : kind == 4 ? 20 : install_light ? 4 : 0);
     std::string& path = one_path_[at];
     if (!path.empty()) return path.c_str();
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
@@ -314,12 +316,13 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 3) defs += "#define OWN_CLIFFLIVE\n";
     if (kind == 2 || kind == 4) defs += "#define OWN_BAKE\n";
     if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
+    if (kind == 5) defs = "#define DX11\n";
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
     const bool own = kind != 0 || (install_light && own_material && !own_glue_.empty());
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
-    if (!hlsl::Compile(defs + (own ? own_glue_ : one_glue_), one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
+    if (!hlsl::Compile(defs + (kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) return nullptr;
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
@@ -327,6 +330,29 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     hlsl::RegisterForPipeline(fc);
     path = fc.cache_path;
     return path.c_str();
+}
+
+// R12: the fog quad's constants (the same numbers as DrawFog); programs without these members take nothing
+void GroundLivePass::SetOneFog(Variant& v) {
+    const float inner = 9.77501f, outer = 10.2963f, thick = outer - inner, PI = 3.14159265f, kr = 0.0022f, km = 0.000675f;
+    const float cam_pos[3] = { 0.f, inner + thick * 0.01f, 0.f }, inv_wl[3] = { 1.f / powf(0.57f, 4.f), 1.f / powf(0.48f, 4.f), 1.f / powf(0.44f, 4.f) };
+    const float expo = 1.4f, kresun = kr * 30.f, kr4pi = kr * 4.f * PI, km4pi = km * 4.f * PI, scale = 1.f / thick, sdepth = thick * 0.5f, sosd = scale / sdepth, dome = md::kFogSkydomeRadius;
+    const float fogp[4] = { 0.f, one_fog_.fog_near, one_fog_.fog_far, 0.f };
+    SetIn(v, "md_sunDirectionReal", one_fog_.sun_real, 3); SetIn(v, "md_pFogParams", fogp, 4); SetIn(v, "md_uCameraPos", cam_pos, 3); SetIn(v, "md_uInvWaveLength", inv_wl, 3);
+    SetIn(v, "md_uInnerRadius", &inner, 1); SetIn(v, "md_uExposure", &expo, 1); SetIn(v, "md_uKrESun", &kresun, 1); SetIn(v, "md_uKr4PI", &kr4pi, 1); SetIn(v, "md_uKm4PI", &km4pi, 1);
+    SetIn(v, "md_uScale", &scale, 1); SetIn(v, "md_uScaleDepth", &sdepth, 1); SetIn(v, "md_uScaleOverScaleDepth", &sosd, 1); SetIn(v, "md_uSkydomeRadius", &dome, 1); SetIn(v, "md_horizonClouds", one_fog_.horizon, 4);
+    SetIn(v, "md_exposure", &one_fog_.exposure, 1);
+    }
+
+void GroundLivePass::OnePassFogVolDraw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const float rays[3][4]) {
+    Variant& v = one_[24];
+    if (v.ub.empty()) return;
+    SetIn(v, "md_ray0", rays[0], 4); SetIn(v, "md_ray1", rays[1], 4); SetIn(v, "md_ray2", rays[2], 4);
+    const float dn = 50.f;
+    SetIn(v, "farClip", &f.far_clip, 1); SetIn(v, "md_fogVolDn", &dn, 1);
+    SetOneFog(v);
+    SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
+    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
 }
 
 void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,
@@ -341,19 +367,12 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     if (light) { tb[12] = { light->ambient_map, light->ambient_smp ? light->ambient_smp : linear_ }; tb[13] = { light->irr_cube, light->irr_smp ? light->irr_smp : linear_ }; tb[14] = { light->spec_cube, light->spec_smp ? light->spec_smp : linear_ }; }
     SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
     const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
-    {   // R12: the fog quad's constants (the same numbers as DrawFog); programs without these members take nothing
-        const float inner = 9.77501f, outer = 10.2963f, thick = outer - inner, PI = 3.14159265f, kr = 0.0022f, km = 0.000675f;
-        const float cam_pos[3] = { 0.f, inner + thick * 0.01f, 0.f }, inv_wl[3] = { 1.f / powf(0.57f, 4.f), 1.f / powf(0.48f, 4.f), 1.f / powf(0.44f, 4.f) };
-        const float expo = 1.4f, kresun = kr * 30.f, kr4pi = kr * 4.f * PI, km4pi = km * 4.f * PI, scale = 1.f / thick, sdepth = thick * 0.5f, sosd = scale / sdepth, dome = md::kFogSkydomeRadius;
-        const float fogp[4] = { 0.f, one_fog_.fog_near, one_fog_.fog_far, 0.f };
-        SetIn(v, "md_sunDirectionReal", one_fog_.sun_real, 3); SetIn(v, "md_pFogParams", fogp, 4); SetIn(v, "md_uCameraPos", cam_pos, 3); SetIn(v, "md_uInvWaveLength", inv_wl, 3);
-        SetIn(v, "md_uInnerRadius", &inner, 1); SetIn(v, "md_uExposure", &expo, 1); SetIn(v, "md_uKrESun", &kresun, 1); SetIn(v, "md_uKr4PI", &kr4pi, 1); SetIn(v, "md_uKm4PI", &km4pi, 1);
-        SetIn(v, "md_uScale", &scale, 1); SetIn(v, "md_uScaleDepth", &sdepth, 1); SetIn(v, "md_uScaleOverScaleDepth", &sosd, 1); SetIn(v, "md_uSkydomeRadius", &dome, 1); SetIn(v, "md_horizonClouds", one_fog_.horizon, 4);
-        SetIn(v, "md_exposure", &one_fog_.exposure, 1);
-    }
+    SetOneFog(v);
     if (tiled && !tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         sc.address_mode_u = sc.address_mode_v = sc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sc.max_lod = 16; tile_clamp_ = SDL_CreateGPUSampler(dev_, &sc); }
     if (tiled) { tb[4] = { tile_albedo, tile_clamp_ }; tb[15] = { tile_normal, tile_clamp_ }; }
+    if (tiled && !cliffs && one_fogvol_) tb[5] = { one_fogvol_, tile_clamp_ };
+    { const float dn = 50.f; SetIn(v, "md_fogVolDn", &dn, 1); }
     if (tiled) if (const char* e = getenv("MD_ONEPASS_TILEANISO")) {   // test: anisotropic tile sampling at draw
         if (!tile_aniso_) { SDL_GPUSamplerCreateInfo sa = {}; sa.min_filter = sa.mag_filter = SDL_GPU_FILTER_LINEAR; sa.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
             sa.address_mode_u = sa.address_mode_v = sa.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sa.enable_anisotropy = true; sa.max_anisotropy = (float)atof(e); sa.max_lod = 16; tile_aniso_ = SDL_CreateGPUSampler(dev_, &sa); }

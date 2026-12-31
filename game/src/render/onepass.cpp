@@ -61,7 +61,8 @@ struct State {
     md::GroundLiveGroup gg, gg1;   // gg1: gg as a one-biome group, for the tile program
     md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
-    GpuPipeline tile_draw[4], tile_bake[4], tile_cliff[4], tile_bake_nc[4];
+    GpuPipeline tile_draw[4], tile_bake[4], tile_cliff[4], tile_bake_nc[4], fogvol;
+    SDL_GPUTexture* fogvol_tex = nullptr;
 };
 State g;
 
@@ -221,6 +222,8 @@ int Rung() {
     static const int r = getenv("MD_ONEPASS_RUNG") ? std::max(0, std::min(11, atoi(getenv("MD_ONEPASS_RUNG")))) : 8;
     return r;
 }
+
+bool FogVolume() { static const bool v = [] { const char* e = getenv("MD_ONEPASS_OWNDEF"); return e && strstr(e, "OWN_FOGVOL"); }(); return v; }
 
 bool AlphaTest() { static const bool v = getenv("MD_ONEPASS_ALPHA") != nullptr; return v; }
 
@@ -445,6 +448,17 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             }
             else ok = g.install[n - 1].Create(t);
         }
+        if (ok && FogVolume()) {
+            const char* fspv = d.Pass().OnePassShader(1, false, 5);
+            GpuPipeline::Desc fv;
+            fv.layout.count = 0; fv.raster.depth_test = false; fv.raster.depth_write = false; fv.raster.cull_back = false; fv.has_depth_target = false;
+            fv.vert_path = "shaders/onepass_fs.vert"; fv.frag_path = "onepass_fogvol"; fv.frag_spv_path = fspv; fv.frag_uniform_bufs = 1; fv.color_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+            SDL_GPUTextureCreateInfo ti{}; ti.type = SDL_GPU_TEXTURETYPE_2D; ti.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            ti.width = md::GroundLivePass::kFogVolW; ti.height = md::GroundLivePass::kFogVolH; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+            g.fogvol_tex = SDL_CreateGPUTexture(dev, &ti);
+            ok = fspv && g.fogvol_tex && g.fogvol.Create(fv);
+            d.Pass().SetOnePassFogVolume(g.fogvol_tex);
+        }
         if (ok) g.install_state = 1;
         fprintf(stderr, "[onepass] install ground program: %s, %d biomes, colour map %s\n", g.install_state == 1 ? "ready" : "ERROR FAILED", g.gg.biome_count, gsb[0].texture ? "yes" : "no");
     }
@@ -624,6 +638,23 @@ void RenderFrame(const MdCamera& cam, float aspect) {
             sr.terrain_quadtree_renderer_.BakeLodNormals(cmd, sr.terrain_granite_hmap);
             g_nodes = lod;
             if (Tiles() && rung >= 11 && g.install_state == 1) UpdateTiles(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_);
+            if (FogVolume() && g.fogvol_tex && g.install_state == 1) {   // F1: the fog volume of this view, before the scene pass
+                md::GroundLiveFogParams fp; md_onepass_install_fog(fp); md::GroundLiveDriver::Get().Pass().SetOnePassFog(fp);
+                SDL_GPUColorTargetInfo ct{}; ct.texture = g.fogvol_tex; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_STORE; ct.cycle = true;
+                if (SDL_GPURenderPass* frp = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr)) {
+                    SDL_BindGPUGraphicsPipeline(frp, g.fogvol.SDLPipeline());
+                    float rays[3][4];
+                    {   // the view rays at the corners of the full-screen triangle, from the camera's basis
+                        const Vec3 fw = vec3_norm(abs_cam.has_dir ? abs_cam.dir : vec3_sub(abs_cam.target, abs_cam.pos));
+                        const Vec3 rt = vec3_norm(vec3_cross(fw, abs_cam.up)); const Vec3 up = vec3_cross(rt, fw);
+                        const float th = tanf(abs_cam.fovy * 0.5f * 3.14159265f / 180.f), asp = (float)g.dw / (float)g.dh;
+                        const float cx[3] = { -1.f, 3.f, -1.f }, cy[3] = { -1.f, -1.f, 3.f };
+                        for (int k = 0; k < 3; ++k) { rays[k][0] = fw.x + rt.x * cx[k] * th * asp + up.x * cy[k] * th; rays[k][1] = fw.y + rt.y * cx[k] * th * asp + up.y * cy[k] * th; rays[k][2] = fw.z + rt.z * cx[k] * th * asp + up.z * cy[k] * th; rays[k][3] = 0.f; }
+                    }
+                    md::GroundLiveDriver::Get().Pass().OnePassFogVolDraw(frp, cmd, g.gf, rays);
+                    SDL_EndGPURenderPass(frp);
+                }
+            }
         }
     }
 
