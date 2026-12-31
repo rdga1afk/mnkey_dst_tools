@@ -47,9 +47,9 @@ void SetMesh(Mesh&& m);   // render thread
 void Record(const Frame& f);
 size_t Blades();
 // One-pass renderer (DE-395 R15): the same mesh and vertex program into a single colour target; bind_shading pushes the fragment constants and samplers, s0..s2 are rebound per run.
-bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour, const char* vertex_spv = nullptr);   // vertex_spv (E3): 4 vertex textures, 3 pixel textures
+bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour, const char* vertex_spv = nullptr, int slot = 0);   // vertex_spv (E3): 4 vertex textures, 3 pixel textures
 float Phase();   // the wind phase of the last DrawOnePass
-void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only);
+void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only, int slot);
 void Shutdown();
 
 }  // namespace md::grasspass

@@ -73,6 +73,17 @@ State g;
 
 bool Flag(const char* name) { const char* e = getenv(name); return e && strcmp(e, "0") != 0; }   // a step of the agreed set: set and not "0"
 
+// the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; };   // aa: 0 off, 1 CMAA 2, 2 FXAA
+LiveSwitches& Live() {
+    static LiveSwitches s = [] {
+        const char* n = getenv("MD_ONEPASS_NEARLIVE");
+        const char* a = getenv("MD_ONEPASS_AA");
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a ? 0 : !strcmp(a, "fxaa") ? 2 : 1 };
+    }();
+    return s;
+}
+
 // MD_ONEPASS_FULL=1: the whole agreed set (coordinator 8258414705). A variable already set wins, so one step is turned off by its own: =0 (MD_ONEPASS_OWNDEF= for fog volume and exposure, MD_ONEPASS_FIF=1).
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
@@ -208,7 +219,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         const bool boosted = !CliffLive() && c < 4 && is_steep;
         if (boosted) { g_extra_mtex += 0.75e-6 * g_tc[c + 1].side * g_tc[c + 1].side; ++c; }
         // near ground needs far more texels than any tile: within this many metres a node is drawn by the material program
-        static const float near_live = getenv("MD_ONEPASS_NEARLIVE") ? (float)atof(getenv("MD_ONEPASS_NEARLIVE")) : 0.f;
+        const float near_live = Live().near_live;
         const float dy = std::max({ n.y_min - cam[1], cam[1] - n.y_max, 0.f });
         if (near_live > 0.f && dx * dx + dy * dy + dz * dz < near_live * near_live) { g_node_tile[i] = { 0, 1, 0, cliff, true, false }; continue; }
         // the tile it has now: the wanted class or bigger, else the biggest smaller one
@@ -324,8 +335,8 @@ void PrintCover(SDL_GPUDevice* dev) {
 }
 
 // A1 switches: MD_ONEPASS_PREPASS=1 lays the ground depth first and shades with depth EQUAL; MD_ONEPASS_COUNT=1 replaces the ground shading by the fragment counter
-bool AntiAlias() { static const bool v = getenv("MD_ONEPASS_AA") != nullptr; return v; }
-bool Fxaa() { static const bool v = AntiAlias() && !strcmp(getenv("MD_ONEPASS_AA"), "fxaa"); return v; }   // any other value: CMAA 2
+bool AntiAlias() { return Live().aa != 0; }
+bool Fxaa() { return Live().aa == 2; }   // MD_ONEPASS_AA: any value but "fxaa" = CMAA 2
 bool Prepass() { static const bool on = getenv("MD_ONEPASS_PREPASS") != nullptr; return on; }
 bool CountMode() { static const bool on = getenv("MD_ONEPASS_COUNT") != nullptr; return on; }
 void GroundDepthState(GpuPipeline::Desc& t) {
@@ -646,11 +657,12 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 
 // one line with what this run really uses; scripts/onepass_settings.py compares it between the arms of a table
 void PrintSettings(int rung) {
-    static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"nearlive", "MD_ONEPASS_NEARLIVE"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
-        {"scale", "MD_ONEPASS_SCALE"}, {"aa", "MD_ONEPASS_AA"} };
-    static const char* shown[] = { "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS" };
+    static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
+        {"scale", "MD_ONEPASS_SCALE"} };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS" };
+    const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(Flag("MD_ONEPASS_GRASS")) + " grassvlight=" + std::to_string(Flag("MD_ONEPASS_GRASSVLIGHT"));
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa");
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -676,6 +688,18 @@ void CountAcquire(bool got) {
     if ((drawn + skipped) % 100 == 0) fprintf(stderr, "[acq] drawn %d skipped %d\n", drawn, skipped);
 }
 
+bool Set(const char* key, float v) {
+    LiveSwitches& s = Live();
+    if (!strcmp(key, "nearlive")) s.near_live = v;
+    else if (!strcmp(key, "grass")) s.grass = v != 0.f;
+    else if (!strcmp(key, "grassvlight")) s.vlight = v != 0.f;
+    else if (!strcmp(key, "aa") && v >= 0.f && v <= 2.f) s.aa = (int)v;
+    else return false;
+    return true;
+}
+
+void ReportSettings() { PrintSettings(Rung()); }
+
 bool Enabled() {
     static const bool on = [] { ApplyFullSet(); const char* e = getenv("MD_ONEPASS"); return e && e[0] == '1'; }();
     return on;
@@ -684,28 +708,28 @@ bool Enabled() {
 bool Grass() { static const bool v = Flag("MD_ONEPASS_GRASS"); return v; }
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
-    if (!Grass() || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
+    if (!Grass() || !Live().grass || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
-    static const bool vlight = Flag("MD_ONEPASS_GRASSVLIGHT");   // E3: light and fog of the blades per vertex
-    static const bool ok = [&] {
+    const bool vlight = Live().vlight;   // E3: light and fog of the blades per vertex
+    static const bool both = [&] {   // both programs before the first frame, so a switch in a running game builds nothing
         const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr());
         const char* colour_spv = pass.OnePassShader(1, true, 6);   // also sets up the values of the per-pixel program
-        if (!vlight) return md::grasspass::InitOnePass(colour_spv, format);
+        const bool pixel = md::grasspass::InitOnePass(colour_spv, format, nullptr, 0);
         const char* vs = pass.OnePassShader(1, true, 7);
         const char* fs = pass.OnePassShader(1, true, 8);
-        const bool made = vs && fs && md::grasspass::InitOnePass(fs, format, vs);
-        if (!made) fprintf(stderr, "[onepass] ERROR grass per-vertex programs: per pixel %d, vertex %d, pixel %d\n", colour_spv != nullptr, vs != nullptr, fs != nullptr);
-        return made;
+        const bool vertex = vs && fs && md::grasspass::InitOnePass(fs, format, vs, 1);
+        if (!pixel || !vertex) fprintf(stderr, "[onepass] ERROR grass programs: per pixel %d, per vertex %d\n", pixel, vertex);
+        return pixel && vertex;
     }();
-    if (!ok) return;
+    if (!both) return;
     static const bool vs_only = getenv("MD_ONEPASS_GRASSVSONLY") != nullptr;
     md::grasspass::DrawOnePass(rp, cmd, vp, cam, 1.f / 60.f, [](SDL_GPURenderPass* r, SDL_GPUCommandBuffer* c, void* user) {
         float sun[4], col[4], amb[4];
         for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
         amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
         md::GrassVsValues vv = { static_cast<const float*>(user), md::grasspass::Phase() };
-        md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl, vlight ? &vv : nullptr);
-    }, const_cast<float*>(vp), vs_only);
+        md::GroundLiveDriver::Get().Pass().OnePassGrassBind(r, c, g.gf, g.dw, g.dh, sun, col, amb, g.gl, Live().vlight ? &vv : nullptr);
+    }, const_cast<float*>(vp), vs_only, vlight ? 1 : 0);
     const SDL_Rect all = { 0, 0, g.dw, g.dh };
     SDL_SetGPUScissor(rp, &all);
 }
@@ -814,7 +838,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     if (!sc) { dev.SubmitFrame(cmd); return; }
     static const float scale = [] { const char* e = getenv("MD_ONEPASS_SCALE"); const float v = e ? (float)atof(e) : 1.f; return v >= 0.5f && v < 1.f ? v : 1.f; }();
     const uint32_t sw = scale < 1.f ? (uint32_t)(w * scale + 0.5f) : w, sh = scale < 1.f ? (uint32_t)(h * scale + 0.5f) : h;
-    if ((int)sw != g.dw || (int)sh != g.dh) {
+    if ((int)sw != g.dw || (int)sh != g.dh || (scale < 1.f || AntiAlias()) != (g.color != nullptr)) {
         if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
         SDL_GPUTextureCreateInfo di{};
         di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (Cover() ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);

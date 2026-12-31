@@ -13,4 +13,7 @@ void CountAcquire(bool got);
 // MD_WAIT_SWAPCHAIN=1 (default off): the normal path waits for a swapchain image instead of running a frame without one
 bool WaitSwapchain();
 void RenderFrame(const MdCamera& cam, float aspect);
+// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA)
+bool Set(const char* key, float value);
+void ReportSettings();   // prints the "[onepass] settings:" line with the values in use now
 }
