@@ -114,7 +114,7 @@ public:
     const char* OnePassShader(int biomes, bool install_light, int kind = 0);
     void OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams* light,   // light != null: the install light variant
                      SDL_GPUTexture* tile_albedo = nullptr, SDL_GPUTexture* tile_normal = nullptr);   // both set: the tile variant
-    void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer);   // after OnePassBind of the tile variant: the node's tile
+    void OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost = 1.f);   // boost: the extra tile size of a steep node   // after OnePassBind of the tile variant: the node's tile
     // renders one tile into layer `layer` of the two RGBA8 arrays; tile = node origin x, z (world m), size (m), side (texels); hm = height min, max, world extent, resolution
     bool OnePassBake(SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const GroundLiveGroup& g, SDL_GPUTexture* albedo, SDL_GPUTexture* normal, int layer, SDL_GPUTexture* hmap, const float tile[4], const float hm[4], int mesh_quads, int levels);
     static constexpr int kOnePassSamplers = 15, kTileSamplers = 16;
@@ -125,6 +125,7 @@ private:
         std::vector<unsigned char> ub; std::vector<std::pair<std::string, std::pair<unsigned, unsigned>>> mem;   // name -> (offset, array stride)
         unsigned ub_size = 0;
     };
+    SDL_GPUSampler* aniso_ = nullptr;   // the tile bake only
     Variant one_[16]; std::string one_glue_, own_glue_, one_path_[16]; std::vector<std::string> one_deps_;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};

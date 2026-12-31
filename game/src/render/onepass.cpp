@@ -56,7 +56,7 @@ struct State {
     md::GroundLiveGroup groups[32];
     int group_count[32] = {}, group_slot[32] = {}, ngroups = 0, group_biomes_max = 0;
     md::GroundLiveFrame gf;
-    md::GroundLiveGroup gg;
+    md::GroundLiveGroup gg, gg1;   // gg1: gg as a one-biome group, for the tile program
     md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
     GpuPipeline tile_draw[4];
@@ -70,7 +70,8 @@ struct TileClass { int side, cap, used, levels; SDL_GPUTexture* albedo; SDL_GPUT
 TileClass g_tc[5] = { { 64, 1200 }, { 128, 600 }, { 256, 220 }, { 512, 80 }, { 1024, 16 } };   // layers per class (MD_ONEPASS_TILECAPS=a,b,c,d,e)
 struct TileSlot { float ox, oz, size; uint32_t frame; };
 TileSlot g_slot[5][2048];
-struct NodeTile { uint8_t cls; uint16_t layer; };
+struct NodeTile { uint8_t cls, boosted; uint16_t layer; };
+double g_extra_mtex = 0.0;   // texels the steep-node rule adds, last frame
 NodeTile g_node_tile[md::TerrainLodTree::kMaxNodes];
 uint32_t g_tile_frame = 0;
 const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
@@ -102,6 +103,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     const TerrainWorldHeightmap& hm = sr.terrain_granite_hmap;
     const float hmv[4] = { hm.HeightMin(), hm.HeightMax(), hm.WorldExtent(), (float)hm.Resolution() };
     ++g_tile_frame;
+    g_extra_mtex = 0.0;
     int k = 0, first = 0;
     for (int i = 0; i < count; ++i) {
         while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
@@ -109,6 +111,9 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         const float dx = std::max({ n.origin_x - cam[0], cam[0] - (n.origin_x + n.size), 0.f }), dz = std::max({ n.origin_z - cam[2], cam[2] - (n.origin_z + n.size), 0.f });
         const float want = dens * n.size / (std::sqrt(dx * dx + dz * dz + 40.f * 40.f) * 0.00107f);
         int c = 0; while (c < 4 && g_tc[c].side - 8 < want) ++c;
+        static const float steep = getenv("MD_ONEPASS_STEEP") ? (float)atof(getenv("MD_ONEPASS_STEEP")) : 0.6f;
+        const bool boosted = c < 4 && (n.y_max - n.y_min) > steep * n.size;
+        if (boosted) { g_extra_mtex += 0.75e-6 * g_tc[c + 1].side * g_tc[c + 1].side; ++c; }
         int layer = -1, got = c;
         for (int up = c; up < 5 && layer < 0; ++up) if ((layer = FindTile(up, n)) >= 0) got = up;
         if (layer < 0) {
@@ -130,9 +135,9 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
             if ((!stop_after || g_tile_frame <= stop_after) && pass.OnePassBake(cmd, g.gf, g.groups[k], t.albedo, t.normal, layer, hm.Texture(), tile, hmv, g_terrain_lod_patch == 64 ? 64 : 16, t.levels)) ++g_baked;
         }
         g_slot[got][layer].frame = g_tile_frame;
-        g_node_tile[i] = { (uint8_t)got, (uint16_t)layer };
+        g_node_tile[i] = { (uint8_t)got, (uint8_t)(boosted ? 2 : 1), (uint16_t)layer };
     }
-    if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] tiles baked %d, held %d %d %d %d %d\n", g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
+    if (g_tile_frame % 100 == 0) { fprintf(stderr, "[onepass] extra %.1f M texels; tiles baked %d, held %d %d %d %d %d\n", g_extra_mtex, g_baked, g_tc[0].used, g_tc[1].used, g_tc[2].used, g_tc[3].used, g_tc[4].used); g_baked = 0; }
 }
 
 int Rung() {
@@ -383,18 +388,19 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         }
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
         if (Tiles()) {   // one draw per node: its tile is a uniform
-            int k = 0, first = 0, bound_group = -1, bound_cls = -1;
+            int k = 0, first = 0, bound_cls = -1;
+            g.gg1 = g.gg; g.gg1.biome_count = 1;
             const Uint32 idx = (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3;
             for (int i = 0; i < count; ++i) {
                 while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
                 const TileClass& t = g_tc[g_node_tile[i].cls];
-                if (bound_group != k || bound_cls != g_node_tile[i].cls) {
-                    SDL_BindGPUGraphicsPipeline(rp, g.tile_draw[g.groups[k].biome_count - 1].SDLPipeline());
-                    pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr, t.albedo, t.normal);
-                    bound_group = k; bound_cls = g_node_tile[i].cls;
+                if (bound_cls != g_node_tile[i].cls) {   // one program for every node: the biomes are in the tile
+                    if (bound_cls < 0) SDL_BindGPUGraphicsPipeline(rp, g.tile_draw[0].SDLPipeline());
+                    pass.OnePassBind(rp, cmd, g.gf, g.gg1, g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr, t.albedo, t.normal);
+                    bound_cls = g_node_tile[i].cls;
                 }
                 const float tile[4] = { g_nodes[i].origin_x, g_nodes[i].origin_z, g_nodes[i].size, (float)t.side };
-                pass.OnePassTile(cmd, tile, g_node_tile[i].layer);
+                pass.OnePassTile(cmd, tile, g_node_tile[i].layer, (float)g_node_tile[i].boosted);
                 if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
                 else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
             }

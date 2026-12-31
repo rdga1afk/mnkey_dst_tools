@@ -357,8 +357,8 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
 
-void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer) {
-    const float u[8] = { tile[0], tile[1], tile[2], tile[3], (float)layer, 0.f, 0.f, 0.f };
+void GroundLivePass::OnePassTile(SDL_GPUCommandBuffer* cmd, const float tile[4], int layer, float boost) {
+    const float u[8] = { tile[0], tile[1], tile[2], tile[3], (float)layer, boost, 0.f, 0.f };
     SDL_PushGPUFragmentUniformData(cmd, 1, u, sizeof(u));
 }
 
@@ -368,6 +368,10 @@ bool GroundLivePass::OnePassBake(SDL_GPUCommandBuffer* cmd, const GroundLiveFram
     SDL_GPUTextureSamplerBinding tb[kTileSamplers];
     FillGroup(v, f, g, (int)tile[3], (int)tile[3], tb);
     tb[12] = { hmap, nearest_ };
+    // a steep face stretches the texel along one axis: without anisotropy the layer's mip follows the long axis and blurs both
+    if (!aniso_) { SDL_GPUSamplerCreateInfo sa = {}; sa.min_filter = sa.mag_filter = SDL_GPU_FILTER_LINEAR; sa.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        sa.address_mode_u = sa.address_mode_v = sa.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT; sa.enable_anisotropy = true; sa.max_anisotropy = 8; sa.max_lod = 16; aniso_ = SDL_CreateGPUSampler(dev_, &sa); }
+    if (aniso_) for (int i : { 0, 1, 6, 7, 8, 9, 10, 11 }) tb[i].sampler = aniso_;
     SetIn(v, "gw_tile", tile, 4); SetIn(v, "gw_hmap", hm, 4);
     for (int l = 0; l < levels; ++l) {   // every mip is baked by the program itself at its own texel density
         SDL_GPUColorTargetInfo ct[2] = {};
