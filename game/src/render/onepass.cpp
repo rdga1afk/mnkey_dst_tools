@@ -25,6 +25,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <unistd.h>
 #ifdef MONKEY_DUST_EDITOR
 #include "editor_screenshot.h"
 #endif
@@ -69,9 +71,19 @@ struct State {
 };
 State g;
 
+bool Flag(const char* name) { const char* e = getenv(name); return e && strcmp(e, "0") != 0; }   // a step of the agreed set: set and not "0"
+
+// MD_ONEPASS_FULL=1: the whole agreed set (coordinator 8258414705). A variable already set wins, so one step is turned off by its own: =0 (MD_ONEPASS_OWNDEF= for fog volume and exposure, MD_ONEPASS_FIF=1).
+void ApplyFullSet() {
+    static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
+        {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"} };
+    if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
+}
+
+
 // DE-395 D1: baked ground tiles per terrain node (MD_ONEPASS_TILES=1, rung 11). Five size classes, one pair of texture arrays each; a node keeps its
 // layer until the class runs out (oldest first). Step 1: every missing tile is baked before the frame draws.
-bool Tiles() { static const bool on = getenv("MD_ONEPASS_TILES") != nullptr; return on; }
+bool Tiles() { static const bool on = Flag("MD_ONEPASS_TILES"); return on; }
 struct TileClass { int side, cap, used, levels; SDL_GPUTexture* albedo; SDL_GPUTexture* normal; };
 TileClass g_tc[5] = { { 64, 1200 }, { 128, 600 }, { 256, 220 }, { 512, 80 }, { 1024, 16 } };   // layers per class (MD_ONEPASS_TILECAPS=a,b,c,d,e)
 struct TileSlot { float ox, oz, size; uint32_t frame; };
@@ -283,7 +295,7 @@ int Rung() {
 
 bool FogVolume() { static const bool v = [] { const char* e = getenv("MD_ONEPASS_OWNDEF"); return e && strstr(e, "OWN_FOGVOL"); }(); return v; }
 
-bool AlphaTest() { static const bool v = getenv("MD_ONEPASS_ALPHA") != nullptr; return v; }
+bool AlphaTest() { static const bool v = Flag("MD_ONEPASS_ALPHA"); return v; }
 
 bool Cover() {
     static const bool on = getenv("MD_ONEPASS_COVER") && getenv("MD_ONEPASS_COVER")[0] == '1';
@@ -632,6 +644,25 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
     sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
 }
 
+// one line with what this run really uses; scripts/onepass_settings.py compares it between the arms of a table
+void PrintSettings(int rung) {
+    static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
+        {"scale", "MD_ONEPASS_SCALE"}, {"aa", "MD_ONEPASS_AA"} };
+    static const char* shown[] = { "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS" };
+    std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
+        + " grass=" + std::to_string(Flag("MD_ONEPASS_GRASS")) + " grassvlight=" + std::to_string(Flag("MD_ONEPASS_GRASSVLIGHT"));
+    for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
+    for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
+        if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
+        const std::string name(*v, strcspn(*v, "="));
+        bool known = false;
+        for (const auto& k : keys) known |= name == k[1];
+        for (const char* n : shown) known |= name == n;
+        if (!known) line += std::string(" ") + *v;
+    }
+    fprintf(stderr, "%s\n", line.c_str());
+}
+
 }   // namespace
 
 bool WaitSwapchain() {
@@ -646,16 +677,16 @@ void CountAcquire(bool got) {
 }
 
 bool Enabled() {
-    static const bool on = getenv("MD_ONEPASS") && getenv("MD_ONEPASS")[0] == '1';
+    static const bool on = [] { ApplyFullSet(); const char* e = getenv("MD_ONEPASS"); return e && e[0] == '1'; }();
     return on;
 }
 
-bool Grass() { static const bool v = getenv("MD_ONEPASS_GRASS") != nullptr; return v; }
+bool Grass() { static const bool v = Flag("MD_ONEPASS_GRASS"); return v; }
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
     if (!Grass() || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
-    static const bool vlight = getenv("MD_ONEPASS_GRASSVLIGHT") != nullptr;   // E3: light and fog of the blades per vertex
+    static const bool vlight = Flag("MD_ONEPASS_GRASSVLIGHT");   // E3: light and fog of the blades per vertex
     static const bool ok = [&] {
         const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr());
         const char* colour_spv = pass.OnePassShader(1, true, 6);   // also sets up the values of the per-pixel program
@@ -698,6 +729,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         HubSpike::SetOcclusion(false);
         HubSpike::SetOverride(&g.hub, AlphaTest() ? &g.hub_cut : nullptr);
         fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", rung, Layers());
+        PrintSettings(rung);
     }
 
     // MD_ONEPASS_CPULOG: render-thread milliseconds of this frame by step, one line a frame
