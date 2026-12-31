@@ -38,7 +38,7 @@ namespace {
 struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
 
 struct State {
-    GpuPipeline terrain, hub, sky, copy;
+    GpuPipeline terrain, hub, sky, copy, prepass, count;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
@@ -92,6 +92,13 @@ void PrintCover(SDL_GPUDevice* dev) {
     SDL_ReleaseGPUTransferBuffer(dev, tb);
 }
 
+// A1 switches: MD_ONEPASS_PREPASS=1 lays the ground depth first and shades with depth EQUAL; MD_ONEPASS_COUNT=1 replaces the ground shading by the fragment counter
+bool Prepass() { static const bool on = getenv("MD_ONEPASS_PREPASS") != nullptr; return on; }
+bool CountMode() { static const bool on = getenv("MD_ONEPASS_COUNT") != nullptr; return on; }
+void GroundDepthState(GpuPipeline::Desc& t) {
+    if (Prepass()) { t.raster.depth_write = false; t.raster.depth_compare_op = SDL_GPU_COMPAREOP_EQUAL; }
+}
+
 int Layers() {
     static const int n = getenv("MD_ONEPASS_LAYERS") && atoi(getenv("MD_ONEPASS_LAYERS")) == 1 ? 1 : 3;
     return n;
@@ -105,6 +112,17 @@ void InitPipelines(SDL_GPUDevice* dev) {
     t.vert_uniform_bufs = 1; t.vert_samplers = 5;
     t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "shaders/onepass_terrain.frag";
     t.frag_uniform_bufs = 1; t.frag_samplers = 3;
+    {
+        GpuPipeline::Desc d = t;
+        d.frag_uniform_bufs = 0; d.frag_samplers = 0;
+        d.frag_path = "shaders/onepass_depth.frag"; d.raster.color_write = false;
+        if (!g.prepass.Create(d)) fprintf(stderr, "[onepass] ERROR prepass pipeline\n");
+        GpuPipeline::Desc c = d;
+        c.raster.color_write = true; c.raster.blend_enable = true; c.frag_path = "shaders/onepass_count.frag";
+        GroundDepthState(c);
+        if (!g.count.Create(c)) fprintf(stderr, "[onepass] ERROR count pipeline\n");
+        GroundDepthState(t);
+    }
     if (!g.terrain.Create(t)) fprintf(stderr, "[onepass] ERROR terrain pipeline\n");
 
     GpuPipeline::Desc h;
@@ -234,6 +252,7 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.vert_uniform_bufs = 1; t.vert_samplers = 5;
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
             t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
+            GroundDepthState(t);
             ok = g.install[n - 1].Create(t);
         }
         if (ok) g.install_state = 1;
@@ -267,6 +286,15 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
     if (count <= 0) return;
     // the renderer binds its vertex samplers and uniforms; the pipeline is then replaced by this pass's one
     sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, vp, eye.x, eye.y, eye.z);
+    if (Prepass()) {
+        SDL_BindGPUGraphicsPipeline(rp, g.prepass.SDLPipeline());
+        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
+    }
+    if (CountMode()) {
+        SDL_BindGPUGraphicsPipeline(rp, g.count.SDLPipeline());
+        sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, count);
+        return;
+    }
     if (Rung() >= 10 && g.install_state == 1) {
         const LightSystem& ls = LightSystem::Get();
         float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
@@ -375,6 +403,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     SDL_GPUColorTargetInfo ct{};
     ct.texture = sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
+    if (CountMode()) ct.clear_color = { 0.f, 0.f, 0.f, 1.f };
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = Cover() ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
     dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -396,12 +425,12 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     } else if (rung >= 2) {
         const float sun[8] = {};
-        auto buildings = [&]() { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
+        auto buildings = [&]() { if (CountMode()) return; TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
         if (rung >= 3) buildings();
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
-        if (rung >= 8) {
+        if (rung >= 8 && !CountMode()) {
             SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         }
