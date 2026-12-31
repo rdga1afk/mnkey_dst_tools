@@ -54,6 +54,32 @@ int Rung() {
     return r;
 }
 
+bool Cover() {
+    static const bool on = getenv("MD_ONEPASS_COVER") && getenv("MD_ONEPASS_COVER")[0] == '1';
+    return on;
+}
+
+// share of the pixels some geometry was drawn on (depth below the clear value), MD_ONEPASS_COVER=1
+void PrintCover(SDL_GPUDevice* dev) {
+    SDL_GPUTransferBufferCreateInfo bi{}; bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD; bi.size = (Uint32)g.dw * (Uint32)g.dh * 4u;
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &bi);
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+    if (!tb || !cmd) return;
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion reg{}; reg.texture = g.depth; reg.w = (Uint32)g.dw; reg.h = (Uint32)g.dh; reg.d = 1;
+    SDL_GPUTextureTransferInfo dst{}; dst.transfer_buffer = tb; dst.pixels_per_row = (Uint32)g.dw; dst.rows_per_layer = (Uint32)g.dh;
+    SDL_DownloadFromGPUTexture(cp, &reg, &dst);
+    SDL_EndGPUCopyPass(cp);
+    if (auto fence = md::GpuDevice::Get().SubmitAndAcquireFence(cmd)) { md::GpuDevice::Get().WaitForFence(fence); md::GpuDevice::Get().ReleaseFence(fence); }
+    if (const float* d = static_cast<const float*>(SDL_MapGPUTransferBuffer(dev, tb, false))) {
+        long n = 0;
+        for (long i = 0; i < (long)g.dw * g.dh; ++i) n += d[i] < 1.f;
+        fprintf(stderr, "[onepass] covered %.2f %% of %dx%d\n", 100.0 * n / ((double)g.dw * g.dh), g.dw, g.dh);
+        SDL_UnmapGPUTransferBuffer(dev, tb);
+    }
+    SDL_ReleaseGPUTransferBuffer(dev, tb);
+}
+
 int Layers() {
     static const int n = getenv("MD_ONEPASS_LAYERS") && atoi(getenv("MD_ONEPASS_LAYERS")) == 1 ? 1 : 3;
     return n;
@@ -188,6 +214,17 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 
 }   // namespace
 
+bool WaitSwapchain() {
+    static const bool on = getenv("MD_WAIT_SWAPCHAIN") && getenv("MD_WAIT_SWAPCHAIN")[0] == '1';
+    return on;
+}
+
+void CountAcquire(bool got) {
+    static int drawn = 0, skipped = 0;
+    if (got) ++drawn; else ++skipped;
+    if ((drawn + skipped) % 100 == 0) fprintf(stderr, "[acq] drawn %d skipped %d\n", drawn, skipped);
+}
+
 bool Enabled() {
     static const bool on = getenv("MD_ONEPASS") && getenv("MD_ONEPASS")[0] == '1';
     return on;
@@ -230,13 +267,18 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         }
     }
 
+    // blocking: a frame that is counted is a drawn one
     uint32_t w = 0, h = 0;
-    SDL_GPUTexture* sc = dev.AcquireSwapchainTexture(cmd, &w, &h);
+    SDL_GPUTexture* sc = nullptr;
+    const auto wait0 = std::chrono::steady_clock::now();
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _wnd::ptr(), &sc, &w, &h)) sc = nullptr;
+    const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait0).count();
+    CountAcquire(sc != nullptr);
     if (!sc) { dev.SubmitFrame(cmd); return; }
     if ((int)w != g.dw || (int)h != g.dh) {
         if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
         SDL_GPUTextureCreateInfo di{};
-        di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+        di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (Cover() ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);
         di.width = w; di.height = h; di.layer_count_or_depth = 1; di.num_levels = 1;
         g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         g.dw = (int)w; g.dh = (int)h;
@@ -247,7 +289,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     ct.texture = sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
     SDL_GPUDepthStencilTargetInfo dt{};
-    dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = Cover() ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
     dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
 
@@ -278,7 +320,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     }
     SDL_EndGPURenderPass(rp);
 
-    g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - wait_ms;
     if (++g.frames % 100 == 0) {
         const TownBuildings::Stats& ts = TownBuildings::Get().stats();
         fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles);
@@ -289,6 +331,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     char path[256];
     if (EditorScreenshot_ConsumePending(path, sizeof(path))) {
         EditorScreenshot_CaptureAndSubmit(dev.SDLDevice(), cmd, sc, w, h, SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()), path);
+        if (Cover()) PrintCover(dev.SDLDevice());
         return;
     }
 #endif

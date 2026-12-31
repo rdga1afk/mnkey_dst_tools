@@ -7,5 +7,9 @@ struct MdCamera;
 
 namespace onepass {
 bool Enabled();
+// DE-395 measurement: counts swapchain acquisitions of either path (printed every 100), so that empty frames cannot hide in wall times
+void CountAcquire(bool got);
+// MD_WAIT_SWAPCHAIN=1 (default off): the normal path waits for a swapchain image instead of running a frame without one
+bool WaitSwapchain();
 void RenderFrame(const MdCamera& cam, float aspect);
 }

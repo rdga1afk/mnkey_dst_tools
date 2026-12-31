@@ -130,7 +130,9 @@ md::GpuTextureHandle NpcRender::AcquireRealSwapchain(FrameCtx& fc, uint32_t* out
         // render-audit-2026: this can block waiting for a swapchain image
         // (compositor/present-mode dependent) -- previously uninstrumented.
         FS_BEGIN("AcquireSC");
-        fc.sc_tex = md::GpuDevice::Get().AcquireSwapchainTexture(fc.cmd, &fc.sc_w, &fc.sc_h);
+        if (!onepass::WaitSwapchain()) fc.sc_tex = md::GpuDevice::Get().AcquireSwapchainTexture(fc.cmd, &fc.sc_w, &fc.sc_h);
+        else if (!SDL_WaitAndAcquireGPUSwapchainTexture(fc.cmd, _wnd::ptr(), &fc.sc_tex, &fc.sc_w, &fc.sc_h)) fc.sc_tex = nullptr;
+        onepass::CountAcquire(fc.sc_tex != nullptr);
         FS_END("AcquireSC");
         fc.sc_acquired = true;
     }
