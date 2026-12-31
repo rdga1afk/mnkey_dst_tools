@@ -73,6 +73,10 @@ samplerCUBE gwIrradiance : register(s13);
 samplerCUBE gwSpecularity : register(s14);
 static float4 gwT0, gwT1, gwT2;
 static float3 gwAlb;
+#ifdef OWN_FOGVOL   // DE-395 F1: the fog atlas of game/src/render/onepass_fogvol.hlsl
+Texture2D md_fogVol : register(s15);
+uniform float md_fogVolDn; uniform float md_exposure;
+#endif
 float4 gwTex_gBuf0(float2 uv) { return gwT0; }
 float4 gwTex_gBuf1(float2 uv) { return gwT1; }
 float4 gwTex_gBuf2(float2 uv) { return gwT2; }
@@ -120,9 +124,19 @@ void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TE
     float3 n = buffer.buf1.rgb * 2.0 - 1.0;
     float3 c = buffer.buf0.rgb * (gw_ambCol.rgb + gw_sunCol.rgb * max(dot(n, gw_sun.xyz), 0.0));
 #endif
+#if defined(GW_ONEPASS_LIGHT) && defined(OWN_FOGVOL)   // 32 slices of 64 x 36 side by side, exponential in the view distance
+    float fd = min(length(gw_position4.xyz - camU) / farClip, 0.99999) * farClip;
+    float ft = saturate(log(fd / md_fogVolDn) / log(farClip / md_fogVolDn)) * 31.0;
+    float f0 = floor(ft), f1 = min(f0 + 1.0, 31.0);
+    float2 suv = fragCoord.xy * viewport.zw;
+    float fu = clamp(suv.x, 0.5 / 64.0, 1.0 - 0.5 / 64.0);
+    float4 fa = lerp(md_fogVol.SampleLevel(Linear, float2((f0 + fu) / 32.0, suv.y), 0.0), md_fogVol.SampleLevel(Linear, float2((f1 + fu) / 32.0, suv.y), 0.0), ft - f0);
+    gwColour = float4((c * (1.0 - fa.a) + fa.rgb) * md_exposure, 1.0);
+#else
     float3 p = float3(vXZ.x, vY, vXZ.y);
     float f = 1.0 - exp(-length(p - gw_camWsOne.xyz) * 0.00035 * exp(-max(vY - 100.0, 0.0) * 0.004));
     gwColour = float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);
+#endif
 }
 #else
 void main(float4 fragCoord : SV_Position, out GBuffer buffer)

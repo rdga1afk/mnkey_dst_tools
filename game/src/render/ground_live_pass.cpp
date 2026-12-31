@@ -368,17 +368,19 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
     const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
     SetOneFog(v);
-    if (tiled && !tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    const bool vol_material = !tiled && light && one_fogvol_;   // the install material program reads the fog volume at s15
+    if ((tiled || vol_material) && !tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         sc.address_mode_u = sc.address_mode_v = sc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sc.max_lod = 16; tile_clamp_ = SDL_CreateGPUSampler(dev_, &sc); }
     if (tiled) { tb[4] = { tile_albedo, tile_clamp_ }; tb[15] = { tile_normal, tile_clamp_ }; }
-    if (tiled && !cliffs && one_fogvol_) tb[5] = { one_fogvol_, tile_clamp_ };
+    if (tiled && one_fogvol_ && (!cliffs || g.biome_count < 4)) tb[cliffs ? 10 : 5] = { one_fogvol_, tile_clamp_ };
+    if (vol_material) tb[15] = { one_fogvol_, tile_clamp_ };
     { const float dn = 50.f; SetIn(v, "md_fogVolDn", &dn, 1); }
     if (tiled) if (const char* e = getenv("MD_ONEPASS_TILEANISO")) {   // test: anisotropic tile sampling at draw
         if (!tile_aniso_) { SDL_GPUSamplerCreateInfo sa = {}; sa.min_filter = sa.mag_filter = SDL_GPU_FILTER_LINEAR; sa.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
             sa.address_mode_u = sa.address_mode_v = sa.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sa.enable_anisotropy = true; sa.max_anisotropy = (float)atof(e); sa.max_lod = 16; tile_aniso_ = SDL_CreateGPUSampler(dev_, &sa); }
         if (tile_aniso_) tb[4].sampler = tb[15].sampler = tile_aniso_;
     }
-    SDL_BindGPUFragmentSamplers(rp, 0, tb, tiled ? kTileSamplers : light ? kOnePassSamplers : 12);
+    SDL_BindGPUFragmentSamplers(rp, 0, tb, tiled || vol_material ? kTileSamplers : light ? kOnePassSamplers : 12);
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
 }
 

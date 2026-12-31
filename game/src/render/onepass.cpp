@@ -474,7 +474,7 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
             t.has_depth_target = true;
             t.vert_uniform_bufs = 1; t.vert_samplers = 5;
             t.vert_path = "shaders/terrain_quadtree_batched_lod.vert"; t.frag_path = "onepass_install_ground"; t.frag_spv_path = spv;
-            t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? md::GroundLivePass::kOnePassSamplers : 12;
+            t.frag_uniform_bufs = 1; t.frag_samplers = Rung() >= 11 ? (FogVolume() ? md::GroundLivePass::kTileSamplers : md::GroundLivePass::kOnePassSamplers) : 12;
             GroundDepthState(t);
             if (Tiles()) {   // one draw program (the biomes are in the tile), one bake program per biome count
                 const char* lspv = d.Pass().OnePassShader(n, Rung() >= 11);   // a node without a tile yet is drawn by the material program
