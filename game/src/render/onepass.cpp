@@ -42,14 +42,14 @@ namespace {
 struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
 
 struct State {
-    GpuPipeline terrain, hub, hub_cut, sky, copy, prepass, count;
+    GpuPipeline terrain, hub, hub_cut, sky, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
     GpuTexture blend;
     SDL_GPUTexture* depth = nullptr;
     SDL_GPUTexture* noise = nullptr;
-    SDL_GPUSampler* nearest = nullptr;
+    SDL_GPUSampler* nearest = nullptr; SDL_GPUSampler* linear = nullptr;
     int dw = 0, dh = 0;
     SDL_GPUTexture* color = nullptr;   // MD_ONEPASS_SCALE < 1: the scene target, stretched to the swapchain
     bool init = false, ground_tried = false;
@@ -313,6 +313,7 @@ void PrintCover(SDL_GPUDevice* dev) {
 
 // A1 switches: MD_ONEPASS_PREPASS=1 lays the ground depth first and shades with depth EQUAL; MD_ONEPASS_COUNT=1 replaces the ground shading by the fragment counter
 bool AntiAlias() { static const bool v = getenv("MD_ONEPASS_AA") != nullptr; return v; }
+bool Fxaa() { static const bool v = AntiAlias() && !strcmp(getenv("MD_ONEPASS_AA"), "fxaa"); return v; }   // any other value: CMAA 2
 bool Prepass() { static const bool on = getenv("MD_ONEPASS_PREPASS") != nullptr; return on; }
 bool CountMode() { static const bool on = getenv("MD_ONEPASS_COUNT") != nullptr; return on; }
 void GroundDepthState(GpuPipeline::Desc& t) {
@@ -373,6 +374,13 @@ void InitPipelines(SDL_GPUDevice* dev) {
 
     SDL_GPUSamplerCreateInfo si{};
     g.nearest = SDL_CreateGPUSampler(dev, &si);
+    if (Fxaa()) {   // DE-398: onto the swapchain, no depth
+        GpuPipeline::Desc f = s;
+        f.frag_path = "shaders/onepass_fxaa.frag"; f.has_depth_target = false;
+        if (!g.fxaa.Create(f)) fprintf(stderr, "[onepass] ERROR FXAA pipeline\n");
+        si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR; si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        g.linear = SDL_CreateGPUSampler(dev, &si);
+    }
 }
 
 // the rung-1 source: a screen-size RGBA8 texture of noise (an uploaded pattern does not compress)
@@ -825,7 +833,17 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     }
     SDL_EndGPURenderPass(rp);
     bool resolved = false;
-    if (g.color && AntiAlias() && scale >= 1.f && sc) {   // R16: the chain's CMAA 2 on the single target
+    if (g.color && Fxaa() && scale >= 1.f && sc && g.linear) {
+        SDL_GPUColorTargetInfo at{}; at.texture = sc; at.load_op = SDL_GPU_LOADOP_DONT_CARE; at.store_op = SDL_GPU_STOREOP_STORE;
+        if (SDL_GPURenderPass* ap = SDL_BeginGPURenderPass(cmd, &at, 1, nullptr)) {
+            SDL_BindGPUGraphicsPipeline(ap, g.fxaa.SDLPipeline());
+            const SDL_GPUTextureSamplerBinding tb{ g.color, g.linear };
+            SDL_BindGPUFragmentSamplers(ap, 0, &tb, 1);
+            SDL_DrawGPUPrimitives(ap, 3, 1, 0, 0);
+            SDL_EndGPURenderPass(ap);
+            resolved = true;
+        }
+    } else if (g.color && AntiAlias() && !Fxaa() && scale >= 1.f && sc) {   // R16: the chain's CMAA 2 on the single target
         static Cmaa2Pass cmaa;
         static const bool ok = cmaa.Init();
         resolved = ok && cmaa.Apply(cmd, g.color, g.dw, g.dh, sc);
