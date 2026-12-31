@@ -36,6 +36,10 @@ bool GroundLivePass::Init(SDL_GPUDevice* dev, const std::string& kd) {
     rep("@GB@", dir + "deferred/gbuffer.hlsl");
     for (size_t at; (at = glue.find("@DIR@")) != std::string::npos;) glue.replace(at, 5, dir);
     one_glue_ = glue; one_deps_ = deps;
+    if (const char* own = getenv("MD_ONEPASS_OWN"); own && own[0] == '1') {   // DE-395 B: our own combined ground + light program (private main repo, loaded by path)
+        own_glue_ = ReadAll(DataPath("game/src/render/onepass_ground.hlsl"));
+        for (size_t at; (at = own_glue_.find("@DIR@")) != std::string::npos;) own_glue_.replace(at, 5, dir);
+    }
     hlsl::Compiled vc;
     if (!hlsl::Compile(kVert, {}, 'v', vc)) { MD_LOG(MD_LOG_WARNING, "ground live: vertex: %s", vc.log.c_str()); return false; }
     SDL_GPUShaderCreateInfo sv = {}; sv.code = (const Uint8*)vc.spv.data(); sv.code_size = vc.spv.size() * 4; sv.entrypoint = "main"; sv.format = SDL_GPU_SHADERFORMAT_SPIRV; sv.stage = SDL_GPU_SHADERSTAGE_VERTEX;
@@ -307,8 +311,9 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light) {
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
     if (install_light) defs += "#define GW_ONEPASS_LIGHT\n";
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
+    if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0] && !own_glue_.empty()) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
-    if (!hlsl::Compile(defs + one_glue_, one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
+    if (!hlsl::Compile(defs + (install_light && !own_glue_.empty() ? own_glue_ : one_glue_), one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) return nullptr;
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
