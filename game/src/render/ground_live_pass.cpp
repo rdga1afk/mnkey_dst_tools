@@ -311,7 +311,7 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light) {
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
     if (install_light) defs += "#define GW_ONEPASS_LIGHT\n";
     for (int b = 1; b <= biomes && biomes > 1; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";
-    if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0] && !own_glue_.empty()) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
+    if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
     if (!hlsl::Compile(defs + (install_light && !own_glue_.empty() ? own_glue_ : one_glue_), one_deps_, 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;

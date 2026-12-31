@@ -95,10 +95,18 @@ void main(float4 fragCoord : SV_Position, float3 vN : TEXCOORD0, float2 vXZ : TE
 {
     GBuffer buffer;
     float4 gw_position4 = float4((vXZ.x - gw_originM.x) * gw_originM.w, vY * gw_originM.w, (vXZ.y - gw_originM.y) * gw_originM.w, 1.0), gw_normal4 = float4(normalize(vN), 0.0);
+#ifdef GW_BAKED_TILE   // DE-395 D0, cost bound only (not a picture): the material replaced by the two fetches a baked ground tile would need
+    float2 tileUv = vXZ / 64.0;
+    float4 tileAlbedo = diffuseMaps.Sample(Linear, float3(tileUv, 0.0));
+    buffer.buf0 = float4(tileAlbedo.rgb, 1.0); gwGlossValue = tileAlbedo.a; buffer.buf0.a = tileAlbedo.a;
+    buffer.buf1 = float4(normalize(gw_normal4.xyz + (normalMaps.Sample(Linear, float3(tileUv, 0.0)).xzy - 0.5) * 0.001) * 0.5 + 0.5, 0.0);
+    buffer.buf2 = float4(length(gw_position4.xyz - cameraPos) / farClip, 0.0, 0.0, 0.0);
+#else
     float4 oPos; float3 oNormal; float3 oWorld; float3 oTex0; float4 oTex1; float2 uvblend; float4 oTexV;
     ground_orig_vs(float4(gw_position4.xyz, 1.0), gw_normal4.xyz.yzx, gw_normal4.xyz.yzx, oPos, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV,
         gw_wvp, gw_world, 0.0, gw_distortion0, gw_distortion1, gw_biomeData, gw_overlayData, gw_cameraPos, gw_cameraDir);
     ground_orig_fs(fragCoord, oNormal, oWorld, oTex0, oTex1, uvblend, oTexV, buffer);
+#endif
 #ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
     gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
     float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
