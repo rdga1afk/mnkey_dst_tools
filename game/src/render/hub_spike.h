@@ -41,7 +41,7 @@ public:
     // instanced-path fragment variants (cost decomposition): 0 full, 1 constant colour, 2 depth only (colour mask 0, no discard), 3 depth only with the texture alpha cut-out
     static void SetVariant(int v) { variant_ = v; }
     static bool Instanced() { return instanced_; }
-    static void SetOverride(GpuPipeline* p) { override_ = p; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push)
+    static void SetOverride(GpuPipeline* p, GpuPipeline* cut = nullptr) { override_ = p; override_cut_ = cut; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push); cut: the one for cut-out batches (4th sampler: the normal map)
     static void SetTerrainInGbuf(bool on) { terrain_in_gbuf_ = on; }   // set by the frame each frame: while on, Draw skips the terrain batches (DrawGbuf draws them)
     void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);
     static void SetOcclusion(bool on) { occlusion_ = on; }   // cull spheres hidden behind the depth of a frame kLatency frames ago (HzbPass), default on (owner 17.10, #119)
@@ -61,7 +61,7 @@ private:
     std::vector<HubPlacement> pl_; std::vector<HubPrepared> prepared_; size_t next_ = 0; std::vector<std::string> done_; int inst_ = 0; bool loading_ = false;
     struct Tile { int first = 0, count = 0; float cx = 0, cy = 0, cz = 0, rad = 0; };   // run of instances of one batch in the instance buffer
     static constexpr int MAX_TILES = 64;
-    struct Batch { PropRenderer r; bool terrain = false; uint32_t tris = 0; int nlod = 0; float lod_m[PropRenderer::MAX_LODS] = {}; uint32_t lod_tris[PropRenderer::MAX_LODS] = {}; int first = 0, count = 0; float radius = 0; GpuStaticBuffer inst; Tile tiles[MAX_TILES]; int ntiles = 0; };   // radius: bounding sphere at scale 1, metres
+    struct Batch { PropRenderer r; const GpuTexture* cut = nullptr; bool terrain = false; uint32_t tris = 0; int nlod = 0; float lod_m[PropRenderer::MAX_LODS] = {}; uint32_t lod_tris[PropRenderer::MAX_LODS] = {}; int first = 0, count = 0; float radius = 0; GpuStaticBuffer inst; Tile tiles[MAX_TILES]; int ntiles = 0; };   // radius: bounding sphere at scale 1, metres
     float range_ = 0;
     static inline bool instanced_ = false, occlusion_ = true, terrain_in_gbuf_ = false, hzb_all_ = std::getenv("MD_HZB_ALL") != nullptr;
     static inline float hzb_infl_ = 1.f, cam_y_ = 1.0e30f;
@@ -70,6 +70,7 @@ public:
 private:
     static inline int variant_ = 0;
     static inline GpuPipeline* override_ = nullptr;
+    static inline GpuPipeline* override_cut_ = nullptr;
     void BuildTiles(Batch& b);
     Batch batches_[MAX_BATCHES];
     int batch_count_ = 0;

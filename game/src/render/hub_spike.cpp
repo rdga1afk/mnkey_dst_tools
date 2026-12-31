@@ -359,10 +359,11 @@ bool HubSpike::Step() {
         for (size_t s = 0; s < vs.size() && batch_count_ < MAX_BATCHES; ++s) {
             Batch& b = batches_[batch_count_];
             b.terrain = pl_[i].terrain;
+            b.cut = nullptr;
             b.r.SetCullBack(g_hub_cull_back && s < P->two_sided.size() && !P->two_sided[s]);
             if (pl_[i].cut) {   // TRANSPARENCY spec: the normal map's alpha is the cut-out mask; the renderer makes its pipeline for it before InitFromArrays
                 const std::string& np = pl_[i].nrm; const std::string npath = dir + "/" + (np.rfind("./", 0) == 0 ? np.substr(2) : np);
-                if (GpuTexture* nt = HubTexture(npath)) b.r.SetNormalAlphaCut(nt); else fprintf(stderr, "[HubSpike] normal map load failed: %s\n", npath.c_str());
+                if (GpuTexture* nt = HubTexture(npath)) { b.r.SetNormalAlphaCut(nt); b.cut = nt; } else fprintf(stderr, "[HubSpike] normal map load failed: %s\n", npath.c_str());
             }
             b.nlod = 0;
             std::vector<uint32_t> all_ix;   // level 0 then each detail level, one index buffer
@@ -459,7 +460,10 @@ void HubSpike::Draw(
                 if (vis && fr) for (int p = 0; p < 4; ++p) if (pn[p][0] * tl.cx + pn[p][1] * tl.cy + pn[p][2] * tl.cz + pn[p][3] < -tl.rad) { vis = false; break; }
                 if (vis && hz.valid && HzbPass::Occluded(hz, tl.cx, tl.cy, tl.cz, tl.rad + infl)) { vis = false; s.occluded += tl.count; }
                 if (!vis) { emit(); continue; }
-                if (!begun) { b.r.BeginInstanced(rp, cmd, override_ ? *override_ : variant_ == 1 ? pipe_flat : variant_ == 2 ? pipe_depth : variant_ == 3 ? pipe_depth_alpha : pipe, b.inst, vp16, sun32, override_ != nullptr || variant_ == 0 || variant_ == 3, !override_ && variant_ == 0); begun = true; }
+                if (!begun) { const bool cut_ovr = override_ && override_cut_ && b.cut;
+                    b.r.BeginInstanced(rp, cmd, cut_ovr ? *override_cut_ : override_ ? *override_ : variant_ == 1 ? pipe_flat : variant_ == 2 ? pipe_depth : variant_ == 3 ? pipe_depth_alpha : pipe, b.inst, vp16, sun32, override_ != nullptr || variant_ == 0 || variant_ == 3, !override_ && variant_ == 0);
+                    if (cut_ovr) { const SDL_GPUTextureSamplerBinding nb = { b.cut->SDLTexture(), b.cut->SDLSampler() }; SDL_BindGPUFragmentSamplers(rp, 3, &nb, 1); }
+                    begun = true; }
                 if (run_count > 0 && run_first + run_count == tl.first) run_count += tl.count; else { emit(); run_first = tl.first; run_count = tl.count; }
             }
             emit();

@@ -31,6 +31,7 @@ extern int   g_terrain_lod_mode, g_terrain_lod_plugin_ramp, g_terrain_lod_patch;
 extern float g_terrain_lod_near_px, g_terrain_lod_far_px, g_terrain_lod_near_dist, g_terrain_lod_far_dist;
 
 bool md_onepass_install_light(md::GroundLiveLightParams& out);   // npc_render_draw_scene.cpp
+void md_onepass_install_fog(md::GroundLiveFogParams& fp);
 
 namespace onepass {
 namespace {
@@ -38,7 +39,7 @@ namespace {
 struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
 
 struct State {
-    GpuPipeline terrain, hub, sky, copy, prepass, count;
+    GpuPipeline terrain, hub, hub_cut, sky, copy, prepass, count;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
@@ -220,6 +221,8 @@ int Rung() {
     return r;
 }
 
+bool AlphaTest() { static const bool v = getenv("MD_ONEPASS_ALPHA") != nullptr; return v; }
+
 bool Cover() {
     static const bool on = getenv("MD_ONEPASS_COVER") && getenv("MD_ONEPASS_COVER")[0] == '1';
     return on;
@@ -290,6 +293,11 @@ void InitPipelines(SDL_GPUDevice* dev) {
     h.has_depth_target = true;
     h.vert_uniform_bufs = 1; h.frag_uniform_bufs = 1; h.frag_samplers = 3;
     if (!g.hub.Create(h)) fprintf(stderr, "[onepass] ERROR building pipeline\n");
+    {   // R13: cut-outs (MD_ONEPASS_ALPHA=1); without it every building part is solid
+        GpuPipeline::Desc hc = h;
+        hc.frag_path = "shaders/onepass_hub_cut.frag"; hc.frag_samplers = 4;
+        if (!g.hub_cut.Create(hc)) fprintf(stderr, "[onepass] ERROR cut-out building pipeline\n");
+    }
 
     GpuPipeline::Desc s;
     s.layout.count = 0;
@@ -486,6 +494,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent;
         }
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+        { md::GroundLiveFogParams fp; md_onepass_install_fog(fp); pass.SetOnePassFog(fp); }
         if (Tiles()) {   // one draw per node: its tile is a uniform
             int k = 0, first = 0, bound_cls = -1, bound_prog = -1;   // program: 0 = the tile alone, 1 + group = a steep node of that group
             g.gg1 = g.gg; g.gg1.biome_count = 1;
@@ -572,7 +581,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         InitNoise(dev.SDLDevice(), cmd);
         HubSpike::SetInstanced(true);
         HubSpike::SetOcclusion(false);
-        HubSpike::SetOverride(&g.hub);
+        HubSpike::SetOverride(&g.hub, AlphaTest() ? &g.hub_cut : nullptr);
         fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", rung, Layers());
     }
 
@@ -652,7 +661,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
 
     const LightSystem& ls = LightSystem::Get();
     const FragU u = { { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, (float)rung },
-                      { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f },
+                      { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, AlphaTest() ? 1.f : 0.f },
                       { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f },
                       { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z, 0.f },
                       { g.tile[0], g.tile[1], g.tile[2], g.tile[3] },

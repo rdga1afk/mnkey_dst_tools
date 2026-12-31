@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "onepass_common.glsl"
 // DE-395: buildings of the one-pass renderer; the same three textures and layer selection as prop.frag, one sample from the layer's texture each.
-// No alpha test: every part is drawn solid (the cut-out masks are not bound), so holes in grids and cloth are filled.
+// MD_ONEPASS_ALPHA=1: alpha materials are cut here as in prop.frag, normal-map cut-outs by onepass_hub_cut.frag; without it every part is drawn solid.
 layout(set=2, binding=0) uniform sampler2DArray tex_rock;
 layout(set=2, binding=1) uniform sampler2DArray tex_veg;
 layout(set=2, binding=2) uniform sampler2D      tex_custom;
@@ -19,6 +19,7 @@ void main() {
     if (rung >= 5) {
         if (vLayer > 1.5) {
             vec4 t = texture(tex_custom, vUV);
+            if (u.sun_col.w > 0.5 && vLayer > 2.5 && t.a < 0.5) discard;
             c = t.rgb;
         } else if (vLayer > 0.5) c = texture(tex_veg, vec3(vUV, 0.0)).rgb;
         else c = texture(tex_rock, vec3(vUV, 0.0)).rgb;
