@@ -205,6 +205,8 @@ bool Init(SDL_GPUDevice* dev, const std::string& kd) {
 bool Ready() { return S.ready; }
 size_t Blades() { return S.mesh.blades; }
 
+static double s_upload_ms = 0.0;
+double TakeUploadMs() { const double v = s_upload_ms; s_upload_ms = 0.0; return v; }
 void SetMesh(Mesh&& m) {
     if (!S.ready) return;
     const uint64_t t0 = SDL_GetTicksNS();
@@ -221,6 +223,7 @@ void SetMesh(Mesh&& m) {
         if (!t->InitFromFile((S.kd + "/" + (sp.rfind("./", 0) == 0 ? sp.substr(2) : sp)).c_str())) fprintf(stderr, "[Grass] texture missing: %s\n", sp.c_str());
         S.tex.push_back(std::move(t));
     }
+    s_upload_ms += (double)(SDL_GetTicksNS() - t0) / 1e6;
     fprintf(stderr, "[Grass] mesh: %zu blades, %zu verts, %zu indices, %zu runs, SetMesh %.1f ms\n", S.mesh.blades, S.mesh.verts.size(), S.mesh.idx.size(), S.mesh.runs.size(), (double)(SDL_GetTicksNS() - t0) / 1e6);
 }
 

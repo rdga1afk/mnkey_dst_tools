@@ -44,6 +44,7 @@ struct Frame {
 bool Init(SDL_GPUDevice* dev, const std::string& kenshi_dir);
 bool Ready();
 void SetMesh(Mesh&& m);   // render thread
+double TakeUploadMs();    // milliseconds SetMesh took since the last call (the frame log)
 void Record(const Frame& f);
 size_t Blades();
 // One-pass renderer (DE-395 R15): the same mesh and vertex program into a single colour target; bind_shading pushes the fragment constants and samplers, s0..s2 are rebound per run.

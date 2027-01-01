@@ -162,7 +162,7 @@ float WeatherFogTest() { return Live().wfog ? Live().wfog_test : -1.f; }
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
         {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
-        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"}, {"MD_ONEPASS_MERGE", "1"}, {"MD_ONEPASS_HUBLIGHT", "1"} };
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"}, {"MD_ONEPASS_MERGE", "1"}, {"MD_ONEPASS_HUBLIGHT", "1"}, {"MD_ONEPASS_WFOG", "1"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
@@ -183,6 +183,7 @@ bool g_merged = false;                                       // this frame's nod
 uint8_t g_node_group[md::TerrainLodTree::kMaxNodes];         // merged order: the biome group of a node drawn on its own
 const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
 int g_baked = 0;
+int g_frame_baked = 0; double g_frame_texels = 0.0; int g_frame_draws = 0;   // this frame, for the MD_ONEPASS_CPULOG line
 long g_stat_live = 0, g_stat_coarse = 0, g_stat_want[5] = {};
 double g_stat_live_area = 0.0;
 
@@ -237,6 +238,7 @@ bool BakeRows(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode& n, int instan
     for (auto& c : ct) { c.layer_or_depth_plane = (Uint32)layer; c.mip_level = (Uint32)l; c.load_op = y0 == 0 && y1 == side ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD; c.store_op = SDL_GPU_STOREOP_STORE; }
     SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, ct, 2, nullptr);
     if (!rp) return false;
+    g_frame_texels += (double)side * (double)(y1 - y0);
     sr.terrain_quadtree_renderer_.BeginBatchedLod(rp, cmd, sr.terrain_granite_hmap, top, sr.granite_abs_cam_[0], sr.granite_abs_cam_[1], sr.granite_abs_cam_[2]);
     SDL_BindGPUGraphicsPipeline(rp, (cliff ? g.tile_bake_nc : g.tile_bake)[grp.biome_count - 1].SDLPipeline());
     md::GroundLiveDriver::Get().Pass().OnePassBakeBind(rp, cmd, g.gf, grp, side, cliff);
@@ -282,7 +284,7 @@ bool ContinueStrips(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, 
     if (g_job.level >= t.levels) {
         SetSlot(g_job.cls, g_job.layer, { g_job.ox, g_job.oz, g_job.size, g_tile_frame });
         g_job.active = false;
-        ++g_baked;
+        ++g_baked; ++g_frame_baked;
         g_node_tile[i].cls = (uint8_t)g_job.cls; g_node_tile[i].layer = (uint16_t)g_job.layer; g_node_tile[i].live = false; g_node_tile[i].coarse = false;
     }
     return true;
@@ -383,7 +385,7 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         }
         SetSlot(got, layer, { n.origin_x, n.origin_z, n.size, g_tile_frame });
         BakeTile(cmd, n, i, g.groups[want_list[w].group], t, layer, g_node_tile[i].cliff);
-        ++g_baked;
+        ++g_baked; ++g_frame_baked;
         credit -= TileTexels(t.side);
         g_node_tile[i].cls = (uint8_t)got; g_node_tile[i].layer = (uint16_t)layer; g_node_tile[i].live = false; g_node_tile[i].coarse = got < want_list[w].cls;
     }
@@ -840,6 +842,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
             }
             draws = count;
         }
+        g_frame_draws = draws;
         if (Tiles()) {
             if (report) fprintf(stderr, "[onepass] ground draws: nodes %d draws %d merge %d\n", count, draws, g_merged ? 1 : 0);
             return;
@@ -1090,6 +1093,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
 
     // MD_ONEPASS_CPULOG: render-thread milliseconds of this frame by step, one line a frame
     static const bool cpulog = getenv("MD_ONEPASS_CPULOG") != nullptr;
+    g_frame_baked = 0; g_frame_texels = 0.0; g_frame_draws = 0;
     double mark_ms[9] = {}; auto mark_t = std::chrono::steady_clock::now();
     mark_ms[0] = std::chrono::duration<double, std::milli>(mark_t - t0).count();   // begin: fence of the frame slot, command buffer
     auto mark = [&](int i) { const auto now = std::chrono::steady_clock::now(); mark_ms[i] += std::chrono::duration<double, std::milli>(now - mark_t).count(); mark_t = now; };
@@ -1358,7 +1362,10 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     if (Expo() && g.color) ExposureMeasure(dev.SDLDevice(), g.color, g.dw, g.dh);
     SDL_WaitForGPUSwapchain(dev.SDLDevice(), _wnd::ptr());   // the pacing wait comes before the next frame's input is read
     mark(8);
-    if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f merge %d\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8], g_merged ? 1 : 0);
+    static auto last_start = t0;
+    const double frame_ms = std::chrono::duration<double, std::milli>(t0 - last_start).count();   // start to start: the frame before this one
+    last_start = t0;
+    if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f merge %d frame %.2f baked %d texels %.3f draws %d grass %.2f\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8], g_merged ? 1 : 0, frame_ms, g_frame_baked, g_frame_texels / 1e6, g_frame_draws, md::grasspass::TakeUploadMs());
 }
 
 }   // namespace onepass
