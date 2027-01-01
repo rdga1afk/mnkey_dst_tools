@@ -46,12 +46,13 @@ VSOut main([[vk::location(0)]] float3 p : POSITION, [[vk::location(1)]] float2 u
 
 const char* kFsGlue = R"HLSL(
 #include "@ORIG@"
-[[vk::binding(0, 3)]] cbuffer UF { float4 g_sunf; }
+[[vk::binding(0, 3)]] cbuffer UF { float4 g_sunf; }   // w: the frame exposure of the target (1 in the chain)
 [[vk::combinedImageSampler]] [[vk::binding(0, 2)]] Texture2D g_tex;
 [[vk::combinedImageSampler]] [[vk::binding(0, 2)]] SamplerState g_smp;
 float4 main(float4 pos : SV_Position, [[vk::location(0)]] float2 uv : TEXCOORD0, [[vk::location(1)]] float3 n : TEXCOORD1, [[vk::location(2)]] float4 col : COLOR0) : SV_Target0
 {
-    return main_fs(pos, uv, n, col, g_tex, g_smp, g_sunf.xyz);
+    const float4 c = main_fs(pos, uv, n, col, g_tex, g_smp, g_sunf.xyz);
+    return float4(c.rgb * g_sunf.w, c.a);
 }
 )HLSL";
 
@@ -116,7 +117,7 @@ void Init() {
 
 namespace SkyMoons {
 void SetDay(int day) { g_day = day; }
-void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours, bool keep_alpha) {
+void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours, bool keep_alpha, float gain) {
     if (!getenv("MD_SKY_INSTALL")) return;
     if (!g.tried) Init();
     if (!g.ok) return;
@@ -140,7 +141,7 @@ void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours,
         u.iw[3] = scale;
         u.k0[0] = A.rayleigh * A.sun_intensity; u.k0[1] = A.rayleigh * 4.f * PI; u.k0[2] = A.mie * 4.f * PI; u.k0[3] = depth;
         u.k1[0] = scale / depth; u.k1[1] = A.inner_radius + thick * A.height_position; u.k1[2] = u.k1[3] = 0.f;
-        float sf[4] = { sun[0], sun[1], sun[2], 0.f };
+        float sf[4] = { sun[0], sun[1], sun[2], gain };
         SDL_GPUTextureSamplerBinding tsb{ m.tex.SDLTexture(), m.tex.SDLSampler() };
         pv.BindVertexBuffer(&m.vbo); pv.BindIndexBuffer(&m.ibo, SDL_GPU_INDEXELEMENTSIZE_32BIT);
         pv.BindFragmentSamplers(0, &tsb, 1);
@@ -150,5 +151,5 @@ void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours,
 }
 }
 #else
-namespace SkyMoons { void Draw(GpuPassView&, const MdCamera&, const float[3], float, bool) {} void SetDay(int) {} }
+namespace SkyMoons { void Draw(GpuPassView&, const MdCamera&, const float[3], float, bool, float) {} void SetDay(int) {} }
 #endif

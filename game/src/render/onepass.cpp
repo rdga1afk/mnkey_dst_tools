@@ -144,7 +144,7 @@ LiveSwitches& Live() {
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
         {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
-        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"} };
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
@@ -807,10 +807,10 @@ void DrawInstallSky(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const MdCa
     pv.PushFragmentUniforms(0, &sky, sizeof(sky));
     pv.Draw(3, 1, 0, 0);
     const float sun[3] = { real.x, real.y, real.z };
-    SkyMoons::Draw(pv, cam, sun, hours, true);
+    SkyMoons::Draw(pv, cam, sun, hours, true, fp.exposure);
     const SceneRender& sr = SceneRender::Get();
     SkyClouds::SetCameraWorld((float)sr.zone_ox * CHUNK_SIZE + cam.pos.x - sr.tnoff_x, (float)sr.zone_oz * CHUNK_SIZE + cam.pos.z - sr.tnoff_z);
-    SkyClouds::Draw(pv, cam, hours, true);
+    SkyClouds::Draw(pv, cam, hours, true, fp.exposure);
 }
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {

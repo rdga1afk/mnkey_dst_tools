@@ -7,7 +7,7 @@
 
 namespace SkyMoons {
 // Draw inside the already open scene pass right after the sky; `sun` = unit direction toward the sun (the sky's real sun), `hours` = game hour.
-void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours, bool keep_alpha = false);   // keep_alpha: colour only, the target's alpha stays
+void Draw(GpuPassView& pv, const MdCamera& cam, const float sun[3], float hours, bool keep_alpha = false, float gain = 1.f);   // keep_alpha: colour only, the target's alpha stays; gain: the frame's exposure when the target is already exposed (RGB)
 // whole game days elapsed (the exe adds 24 h per day to the moon angle); 0 while a scenario pins the hour
 void SetDay(int day);
 }

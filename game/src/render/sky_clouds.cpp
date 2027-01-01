@@ -39,7 +39,7 @@ const char* kFsGlue = R"HLSL(
     float4 g_a;         // x uExposure, y uHeight, z uScale, w uTime
     float4 g_b;         // xy uWindDirection, z heightVolume, w volumetricDisplacement
     float4 g_c;         // x distanceAttenuation, y detailAttenuation, z densityMultiplier, w densityOffset
-    float4 g_d;         // x darkness
+    float4 g_d;         // x darkness, y the frame exposure of the target (1 in the chain)
 }
 [[vk::binding(0, 2)]] sampler2D g_clouds;
 [[vk::binding(1, 2)]] sampler2D g_normal;
@@ -50,7 +50,7 @@ float4 main(float4 pos : SV_Position, [[vk::location(0)]] float3 dir : TEXCOORD0
     float4 col;
     main_fp(pos, normalize(dir), col, g_zenith.xyz, float3(0, 0, 0), g_sunc, g_a.x, float3(1, 1, 1), g_a.y, g_a.w, g_a.z, g_b.xy, g_b.z, g_b.w,
             float3(0.55, 0.55, 0.55), g_c.y, g_c.x, g_c.z, g_c.w, g_d.x, g_clouds, g_normal, g_tile);
-    return col;
+    return float4(col.rgb * g_d.y, col.a);   // alpha is the blend weight
 }
 )HLSL";
 
@@ -111,7 +111,7 @@ void SetWeatherOverride(bool on, float cloud_offset, float darkness, float wetne
 float OverrideWetness() { return gov.on ? gov.wetness : 0.f; }
 double ClockHours() { return gw.minutes / 60.0; }
 float WeatherHaze() { return (!gov.on && gw.ok) ? gw.world.Out().haze : 0.f; }
-void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha) {
+void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha, float gain) {
     if (!getenv("MD_SKY_INSTALL")) return;
     if (!g.tried) Init();
     if (!g.ok) return;
@@ -133,7 +133,7 @@ void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha) {
     // layer options as the exe sets them (private notes): height 100, scale 0.001, wind (1, 1), distance attenuation 0.05, detail attenuation 1,
     // height volume 0.25, volumetric displacement 0.01, density multiplier 3; density offset and darkness follow the weather of the camera's zone; uTime is unused by the shader
     float f[24] = { zen.x, zen.y, zen.z, 0.f,  ml.colour.x, ml.colour.y, ml.colour.z, ml.w,  ks.atmosphere.exposure, 100.f, 0.001f, 0.f,
-                    1.f, 1.f, 0.25f, 0.01f,  0.05f, 1.f, 3.f, cloud_offset,  darkness, 0.f, 0.f, 0.f };
+                    1.f, 1.f, 0.25f, 0.01f,  0.05f, 1.f, 3.f, cloud_offset,  darkness, gain, 0.f, 0.f };
     SDL_GPUTextureSamplerBinding tsb[3] = { { g.clouds.SDLTexture(), g.clouds.SDLSampler() }, { g.normal.SDLTexture(), g.normal.SDLSampler() }, { g.tile.SDLTexture(), g.tile.SDLSampler() } };
     pv.BindPipeline(keep_alpha ? &g.pipe_rgb : &g.pipe);
     pv.BindFragmentSamplers(0, tsb, 3);
@@ -142,5 +142,5 @@ void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha) {
 }
 }
 #else
-namespace SkyClouds { float WeatherHaze() { return 0.f; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float, bool) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
+namespace SkyClouds { float WeatherHaze() { return 0.f; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float, bool, float) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
 #endif
