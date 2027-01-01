@@ -218,6 +218,7 @@ class Driver:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
             self.proc = None
+        CMD_PATH.unlink(missing_ok=True)   # leave no command behind for the next game
         if self._stdout_f:
             self._stdout_f.close()
             self._stdout_f = None

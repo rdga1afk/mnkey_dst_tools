@@ -377,10 +377,12 @@ def cmd_editor_exec(args) -> int:
             if data and data.get("seq") == seq:
                 ok = bool(data.get("ok"))
                 err = data.get("error", "")
+                (EDITOR_CMD_DIR / "cmd.lua").unlink(missing_ok=True)   # leave no command behind
                 print(f"[md_ctl editor-exec] {'OK' if ok else 'ERROR'} seq={seq}"
                       + (f": {err}" if err else ""))
                 return 0 if ok else 1
         time.sleep(0.05)
+    (EDITOR_CMD_DIR / "cmd.lua").unlink(missing_ok=True)
     print(f"[md_ctl editor-exec] TIMEOUT after {timeout}s — is monkey_dust_editor "
           f"running and polling {EDITOR_CMD_DIR}?")
     return 124

@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/stat.h>
+#include <time.h>
 
 namespace {
 
@@ -11,6 +13,15 @@ constexpr const char* kSeqPath   = "tmp_/editor_cmd/cmd.seq";
 constexpr const char* kCmdPath   = "tmp_/editor_cmd/cmd.lua";
 constexpr const char* kResultTmp = "tmp_/editor_cmd/result.json.tmp";
 constexpr const char* kResultPath = "tmp_/editor_cmd/result.json";
+
+// When this process started: a command file written before it was meant for an earlier editor.
+const timespec s_born = [] { timespec t{}; clock_gettime(CLOCK_REALTIME, &t); return t; }();
+
+bool WrittenBeforeUs(const char* path) {
+    struct stat st{};
+    if (stat(path, &st) != 0) return false;
+    return st.st_mtim.tv_sec < s_born.tv_sec || (st.st_mtim.tv_sec == s_born.tv_sec && st.st_mtim.tv_nsec < s_born.tv_nsec);
+}
 
 // Reads a small integer from a text file. Returns 0 if the file doesn't
 // exist or is empty (0 is never a valid sender-assigned seq — senders start
@@ -39,6 +50,11 @@ void EditorCmdFile_Poll() {
         snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p %s", kDir);
         system(mkdir_cmd);
         s_dir_ready = true;
+        const long old = ReadSeqFile(kSeqPath);
+        if (old > 0 && WrittenBeforeUs(kSeqPath)) {
+            s_last_seq = old;
+            fprintf(stderr, "[cmd] command %ld in %s was written before this editor started: ignored\n", old, kDir);
+        }
     }
 
     long seq = ReadSeqFile(kSeqPath);
