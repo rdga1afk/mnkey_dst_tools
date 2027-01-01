@@ -1,5 +1,6 @@
 #include "render/ground_live_hdr.h"
 #include "render/ground_live_driver.h"
+#include "render/onepass.h"
 #include "lua_scenario_api_internal.h"
 #include "render/npc_render.h"
 #include "render/scene_render.h"
@@ -593,6 +594,8 @@ int l_md_ground_live_stats(lua_State* L) {
     return 1;
 }
 int l_md_adapt_lum_read(lua_State* L) {
+    float cpu = 0.f;
+    if (onepass::AdaptedLogLum(cpu)) { lua_pushnumber(L, cpu); lua_pushstring(L, "onepass"); return 2; }
     auto& sr = SceneRender::Get();
     const bool install = !sr.lum_adapt_active_ && md::GroundLiveHdr::Active();   // release: the install hdrfp4 chain's rt_adaptedLum (log luminance)
     SDL_GPUTexture* t = install ? md::GroundLiveHdr::Get().AdaptedLumTex() : sr.ground_split_pass_.LumTex();

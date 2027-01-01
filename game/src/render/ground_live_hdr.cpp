@@ -32,8 +32,8 @@ namespace {
 const char* kVert = R"(void main(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 texCoord : TEXCOORD0)
 { const float2 p = float2((id << 1) & 2, id & 2); pos = float4(p * 2.0 - 1.0, 0.0, 1.0); texCoord = float2(p.x, 1.0 - p.y); })";
 
-const char* kEntry[] = { "Downsample2x2Luminance_fp4", "Downsample3x3_fp4", "AdaptLuminance_fp4", "Copy_fp4", "Downsample3x3Brightpass_fp4", "BloomBlurV_fp4", "BloomBlurH_fp4", "Composite_fp4" };
-const int kNumSamplers[] = { 1, 1, 3, 1, 3, 1, 1, 3 };   // highest binding + 1 (probe md_hdr_live_dry: inRTT 0, inBloom 1, inLum 2; unused bindings get a dummy)
+const char* kEntry[] = { "Downsample2x2Luminance_fp4", "Downsample3x3_fp4", "AdaptLuminance_fp4", "Copy_fp4", "Downsample3x3Brightpass_fp4", "BloomBlurV_fp4", "BloomBlurH_fp4", "Composite_fp4", "Downsample2x2Luminance_masked" };
+const int kNumSamplers[] = { 1, 1, 3, 1, 3, 1, 1, 3, 1 };   // highest binding + 1 (probe md_hdr_live_dry: inRTT 0, inBloom 1, inLum 2; unused bindings get a dummy)
 const char* kUniformName[] = { "texelSize", "BLOOM_THRESHOLD", "EXPOSURE_KEY", "BLOOM_BLUR_SIGMA", "frameTime", "MIN_LUMINANCE", "MAX_LUMINANCE", "BLOOM_MAGNITUDE",
                                "AUTOEXP_ADAPTATION_RATE", "md_BLOOM_MAGNITUDE", "md_EXPOSURE_KEY" };
 const int kLumSize[5] = { 1, 4, 16, 64, 128 };   // rt_lum0..rt_lum4 (main.compositor Resolve_HDR)
@@ -70,9 +70,9 @@ bool GroundLiveHdr::Init(SDL_GPUDevice* dev) {
     for (int i = 0; i < kProgs; ++i) {
         Prog& p = prog_[i];
         for (int& o : p.off) o = -1;
-        const std::string pre = i == kComposite ? std::string("#define MD_HDR_COMPOSITE\n") : std::string("#define ") + kEntry[i] + " main\n";
+        const std::string pre = i == kComposite ? std::string("#define MD_HDR_COMPOSITE\n") : i == kLumMask ? std::string("#define MD_HDR_LUM_MASK\n") : std::string("#define ") + kEntry[i] + " main\n";
         hlsl::Compiled fc;
-        if (!hlsl::Compile(pre + glue, deps, 'f', fc)) { MD_LOG(MD_LOG_WARNING, "ground live hdr: %s: %s", kEntry[i], fc.log.c_str()); return false; }
+        if (!hlsl::Compile(pre + glue, deps, 'f', fc)) { MD_LOG(MD_LOG_WARNING, "ground live hdr: %s: %s", kEntry[i], fc.log.c_str()); if (i == kLumMask) continue; return false; }   // the masked measure is optional: without it only MeasureLum is off
         std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
         if (hlsl::GlobalBlockMembers(fc.spv, mem, sz)) {
             p.ub_size = sz; p.ub.assign(sz + 16, 0);
@@ -148,6 +148,25 @@ void GroundLiveHdr::Quad(SDL_GPUCommandBuffer* cmd, Prog& p, SDL_GPUTexture* tar
     SDL_EndGPURenderPass(rp);
 }
 
+void GroundLiveHdr::DownChain(SDL_GPUCommandBuffer* cmd) {
+    for (int i = 4; i >= 1; --i) {   // rt_lum3 <- lum4, ..., rt_lum0 <- lum1
+        const float ts[2] = { 1.f / kLumSize[i], 1.f / kLumSize[i] };
+        Set(prog_[kDown3x3], kTexelSize, ts, 2);
+        const SDL_GPUTextureSamplerBinding tb = { lum_[i], point_ };
+        Quad(cmd, prog_[kDown3x3], lum_[i - 1], &tb, 1);
+    }
+}
+
+SDL_GPUTexture* GroundLiveHdr::MeasureLum(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* tex, int w, int h) {
+    if (!ready_ || !prog_[kLumMask].pipe || !cmd || !tex || w < 4 || h < 4) return nullptr;
+    const float ts[2] = { 1.f / w, 1.f / h };
+    Set(prog_[kLumMask], kTexelSize, ts, 2);
+    const SDL_GPUTextureSamplerBinding tb = { tex, point_ };
+    Quad(cmd, prog_[kLumMask], lum_[4], &tb, 1);
+    DownChain(cmd);
+    return lum_[0];
+}
+
 bool GroundLiveHdr::Run(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr, int w, int h, float dt, const GroundLiveHdrParams& prm) {
     if (!ready_ || !cmd || !hdr || w < 4 || h < 4) return false;
     if (!warmed_) { warmed_ = true; for (int i = 0; i < g_warm_n; ++i) EnsureSized(g_warm_w[i], g_warm_h[i]); }   // DE-362: every dynres level once
@@ -162,12 +181,7 @@ bool GroundLiveHdr::Run(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr, int w, i
     const float ts_hdr[2] = { 1.f / w, 1.f / h };
     Set(prog_[kLum2x2], kTexelSize, ts_hdr, 2);
     { const SDL_GPUTextureSamplerBinding tb = { hdr, point_ }; Quad(cmd, prog_[kLum2x2], lum_[4], &tb, 1); }
-    for (int i = 4; i >= 1; --i) {   // rt_lum3 <- lum4, ..., rt_lum0 <- lum1
-        const float ts[2] = { 1.f / kLumSize[i], 1.f / kLumSize[i] };
-        Set(prog_[kDown3x3], kTexelSize, ts, 2);
-        const SDL_GPUTextureSamplerBinding tb = { lum_[i], point_ };
-        Quad(cmd, prog_[kDown3x3], lum_[i - 1], &tb, 1);
-    }
+    DownChain(cmd);
     {   // rt_adaptedLum <- AdaptLuminance(rt_lum0, rt_lastLum); rt_lastLum <- Copy(rt_adaptedLum)
         Prog& p = prog_[kAdapt];
         const float ft = (reset_ || settle_ > 0) ? 1e4f : dt;

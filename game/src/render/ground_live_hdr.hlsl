@@ -6,7 +6,18 @@
 #ifdef MD_HDR_COMPOSITE
 #define Composite_fp4 md_orig_Composite
 #endif
+#ifdef MD_HDR_LUM_MASK
+#define Downsample2x2Luminance_fp4 md_orig_Lum
+#endif
 #include "@HDR@"
+#ifdef MD_HDR_LUM_MASK
+#undef Downsample2x2Luminance_fp4
+uniform float2 texelSize;
+float4 main(v2p input) : SV_Target0
+{
+    return md_orig_Lum(input, texelSize) * step(0.5, inRTT.Sample(g_samPoint, input.texCoord).a);   // alpha 0: nothing was drawn there
+}
+#endif
 #ifdef MD_HDR_COMPOSITE
 #undef Composite_fp4
 uniform float md_BLOOM_MAGNITUDE;

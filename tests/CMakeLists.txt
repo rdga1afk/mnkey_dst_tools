@@ -25,6 +25,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_granite_backend.cpp
     ${MD_UTEST_DIR}/lua_sandbox_test.cpp
     ${MD_UTEST_DIR}/test_kenshi_sky.cpp
+    ${MD_UTEST_DIR}/test_onepass_expo.cpp
     ${MD_UTEST_DIR}/test_md_batch14.cpp
     ${MD_UTEST_DIR}/test_behavior_tree_md.cpp
     ${MD_UTEST_DIR}/test_md_batch13.cpp

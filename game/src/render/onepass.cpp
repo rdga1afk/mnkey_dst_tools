@@ -1,5 +1,6 @@
 #include "ground_live_hdr.h"
 #include "onepass.h"
+#include "onepass_expo.h"
 #include "cmaa2_pass.h"
 #include "grass_pass.h"
 #include "hub_spike.h"
@@ -79,7 +80,51 @@ bool Flag(const char* name) { const char* e = getenv(name); return e && strcmp(e
 // R14 (MD_ONEPASS_HDR=1): the scene goes unexposed into an RGBA16F target and the install's hdrfp4 passes expose it (luminance of the frame, adaptation, bloom, composite)
 bool Hdr() { static const bool v = Flag("MD_ONEPASS_HDR"); return v; }
 SDL_GPUTextureFormat SceneFormat() { return Hdr() ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GPU_TEXTUREFORMAT_INVALID; }   // INVALID = the swapchain's
-void InstallFog(md::GroundLiveFogParams& fp) { md_onepass_install_fog(fp); if (Hdr()) fp.exposure = 1.f; }
+// R14 arm B (MD_ONEPASS_EXPO=1): the scene stays RGBA8 and already exposed; after the frame its luminance is measured, divided by the exposure used in it,
+// adapted as AdaptLuminance_fp4 does (on the CPU, from a read-back 1-2 frames old), and the next frame's md_exposure = key / adapted
+bool Expo() { static const bool v = Flag("MD_ONEPASS_EXPO") && !Hdr(); return v; }
+struct LumSlot { SDL_GPUTransferBuffer* tb = nullptr; SDL_GPUFence* fence = nullptr; float exposure = 0.f, dt = 0.f; };
+struct Exposure : md::OnepassExposure { LumSlot slot[3]; int next = 0; };
+Exposure g_expo;
+void InstallFog(md::GroundLiveFogParams& fp) {
+    md_onepass_install_fog(fp);
+    if (Hdr()) fp.exposure = 1.f;
+    else if (Expo()) { if (g_expo.used > 0.f) fp.exposure = g_expo.used; else g_expo.used = fp.exposure; }   // one value for every draw of the frame; the first frames keep the fixed one
+}
+
+void ExposureTake(SDL_GPUDevice* dev) {   // frame start: take the read-backs that are ready, oldest first
+    md::GroundLiveHdrParams hp; float dt = 0.f; md_onepass_hdr_params(hp, dt);
+    for (int k = 0; k < 3; ++k) {
+        LumSlot& s = g_expo.slot[(g_expo.next + k) % 3];
+        if (!s.fence || !SDL_QueryGPUFence(dev, s.fence)) continue;
+        SDL_ReleaseGPUFence(dev, s.fence); s.fence = nullptr;
+        if (const float* v = static_cast<const float*>(SDL_MapGPUTransferBuffer(dev, s.tb, false))) {
+            md::OnepassExposureStep(g_expo, v[0], s.exposure, s.dt, hp.adaptation_rate, hp.min_luminance, hp.max_luminance, hp.exposure_key);
+            SDL_UnmapGPUTransferBuffer(dev, s.tb);
+        }
+    }
+    static int said = 0;
+    if (++said % 100 == 0) fprintf(stderr, "[onepass] adapted luminance %.4f exposure %.4f\n", g_expo.adapted, g_expo.used);
+}
+
+void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) {   // after the frame's submit
+    LumSlot& s = g_expo.slot[g_expo.next];
+    if (s.fence) return;   // the GPU is three frames behind: skip one measure
+    if (!s.tb) { SDL_GPUTransferBufferCreateInfo bi{}; bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD; bi.size = 4; s.tb = SDL_CreateGPUTransferBuffer(dev, &bi); }
+    SDL_GPUCommandBuffer* cmd = s.tb ? SDL_AcquireGPUCommandBuffer(dev) : nullptr;
+    if (!cmd) return;
+    md::GroundLiveHdrParams hp; md_onepass_hdr_params(hp, s.dt);
+    if (SDL_GPUTexture* lum = md::GroundLiveHdr::Get().MeasureLum(cmd, picture, w, h)) {
+        SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureRegion reg{}; reg.texture = lum; reg.w = 1; reg.h = 1; reg.d = 1;
+        SDL_GPUTextureTransferInfo dst{}; dst.transfer_buffer = s.tb; dst.pixels_per_row = 1; dst.rows_per_layer = 1;
+        SDL_DownloadFromGPUTexture(cp, &reg, &dst);
+        SDL_EndGPUCopyPass(cp);
+        s.exposure = g_expo.used;
+        s.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+        g_expo.next = (g_expo.next + 1) % 3;
+    } else SDL_SubmitGPUCommandBuffer(cmd);
+}
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
 struct LiveSwitches { float near_live; bool vlight, grass; int aa; };   // aa: 0 off, 1 CMAA 2, 2 FXAA
@@ -711,6 +756,11 @@ bool Set(const char* key, float v) {
     return true;
 }
 
+bool AdaptedLogLum(float& out) {
+    if (!Expo() || g_expo.adapted <= 0.f) return false;
+    out = std::log(g_expo.adapted);
+    return true;
+}
 void ReportSettings() { PrintSettings(Rung()); }
 
 bool Enabled() {
@@ -756,6 +806,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     SDL_GPUCommandBuffer* cmd = dev.AcquireCommandBuffer();
     if (!cmd) return;
     const int rung = Rung();
+    if (Expo() && md::GroundLiveHdr::Get().Ready()) ExposureTake(dev.SDLDevice());   // before the fog volume: one exposure for the whole frame
     if (!g.init) {
         g.init = true;
         // two frames in flight here (coordinator 8251429316; the engine sets 1 for the chain): with one, CPU and GPU run in series. MD_ONEPASS_FIF=1 for comparison.
@@ -851,7 +902,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     if (!sc) { dev.SubmitFrame(cmd); return; }
     static const float scale = [] { const char* e = getenv("MD_ONEPASS_SCALE"); const float v = e ? (float)atof(e) : 1.f; return v >= 0.5f && v < 1.f ? v : 1.f; }();
     const uint32_t sw = scale < 1.f ? (uint32_t)(w * scale + 0.5f) : w, sh = scale < 1.f ? (uint32_t)(h * scale + 0.5f) : h;
-    if ((int)sw != g.dw || (int)sh != g.dh || (scale < 1.f || AntiAlias()) != (g.color != nullptr)) {
+    if ((int)sw != g.dw || (int)sh != g.dh || (scale < 1.f || AntiAlias() || Expo()) != (g.color != nullptr)) {
         if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
         SDL_GPUTextureCreateInfo di{};
         di.type = SDL_GPU_TEXTURETYPE_2D; di.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; di.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (Cover() ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);
@@ -859,7 +910,8 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         if (g.color) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.color);
         g.color = nullptr;
-        if (scale < 1.f || AntiAlias()) {
+        if (Expo() && !md::GroundLiveHdr::Get().Init(dev.SDLDevice())) fprintf(stderr, "[onepass] ERROR exposure chain\n");
+        if (scale < 1.f || AntiAlias() || Expo()) {
             di.format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             g.color = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         }
@@ -878,6 +930,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     ct.texture = g.color ? g.color : sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
     if (CountMode()) ct.clear_color = { 0.f, 0.f, 0.f, 1.f };
+    if (Expo()) ct.clear_color.a = 0.f;   // the sky colour is the clear colour: shown, not measured
     if (g.hdr) { ct.texture = g.hdr; ct.clear_color = { 0.f, 0.f, 0.f, 0.f }; }   // alpha 0: nothing drawn, the composite leaves the sky colour
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = g.depth; dt.clear_depth = 1.f; dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.store_op = Cover() ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
@@ -909,7 +962,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
-        if (rung >= 8 && !CountMode() && !g.hdr) {
+        if (rung >= 8 && !CountMode() && !g.hdr && !Expo()) {
             SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         }
@@ -967,6 +1020,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
 #endif
     mark(7);
     dev.SubmitFrame(cmd);
+    if (Expo() && g.color) ExposureMeasure(dev.SDLDevice(), g.color, g.dw, g.dh);
     SDL_WaitForGPUSwapchain(dev.SDLDevice(), _wnd::ptr());   // the pacing wait comes before the next frame's input is read
     mark(8);
     if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8]);

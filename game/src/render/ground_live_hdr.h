@@ -39,11 +39,13 @@ public:
     // Inside the caller's pass (colour format cfmt; dfmt = its depth-stencil format or SDL_GPU_TEXTUREFORMAT_INVALID): the original Composite_fp4 over the texture given to
     // the last Run; pixels with alpha < 0.5 are discarded. Pipelines are created lazily per format pair (max 4).
     bool Composite(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, SDL_GPUTextureFormat cfmt, SDL_GPUTextureFormat dfmt);
+    // R14 arm B (DE-395): the luminance chain alone on a finished picture (pixels with alpha 0 count as 0); returns rt_lum0 (1x1 R32F) or null. Outside any render pass.
+    SDL_GPUTexture* MeasureLum(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* tex, int w, int h);
     void ResetAdaptation() { reset_ = true; }   // the next Run adapts at once (frameTime 1e4 s for that frame)
     SDL_GPUTexture* AdaptedLumTex() const { return adapted_; }   // 1x1 R32F, log(adapted luminance)
 
 private:
-    enum { kLum2x2, kDown3x3, kAdapt, kCopy, kBright, kBlurV, kBlurH, kComposite, kProgs };
+    enum { kLum2x2, kDown3x3, kAdapt, kCopy, kBright, kBlurV, kBlurH, kComposite, kLumMask, kProgs };
     enum { kTexelSize, kBloomThreshold, kExposureKey, kBloomSigma, kFrameTime, kMinLum, kMaxLum, kBloomMag, kAdaptRate, kMdBloomMag, kMdExposureKey, kUniforms };
     struct Prog {
         SDL_GPUShader* fs = nullptr;
@@ -56,6 +58,7 @@ private:
     void Set(Prog& p, int u, const float* v, int n);
     void Quad(SDL_GPUCommandBuffer* cmd, Prog& p, SDL_GPUTexture* target, const SDL_GPUTextureSamplerBinding* tb, int ntb);
     bool EnsureSized(int w, int h);
+    void DownChain(SDL_GPUCommandBuffer* cmd);   // rt_lum4 -> rt_lum0
 
     SDL_GPUDevice* dev_ = nullptr;
     SDL_GPUShader* vs_ = nullptr;
