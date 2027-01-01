@@ -130,12 +130,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0 };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0 };
     }();
     return s;
 }
@@ -727,10 +727,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -767,6 +767,7 @@ bool Set(const char* key, float v) {
         s.expo = v != 0.f;
     }
     else if (!strcmp(key, "sky") && v >= 0.f && v <= 2.f) s.sky = (int)v;
+    else if (!strcmp(key, "rocks") && v >= 0.f && v <= 2.f) s.rocks = (int)v;
     else return false;
     return true;
 }
@@ -873,7 +874,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     const Mat4 vp = abs_cam.ViewProjMatrix(aspect);
     mark(1);
     TownBuildings::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
-    if (Grass()) {   // R15: the exe pager's blades (range 50 m, density 1); the medium objects of the streamer are not drawn here
+    if (Grass() || Live().rocks) {   // R15: the exe pager's blades (range 50 m, density 1); key "rocks": the medium objects of the same streamer (range 100 m)
         static bool on = false;
         if (!on) { on = true; TownFoliage::Get().SetGrassExe(true); TownFoliage::Get().SetEnabled(true, 100.f); TownFoliage::Get().SetGrass(true, 50.f, 1.f); }
         TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
@@ -1002,7 +1003,13 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     } else if (rung >= 2) {
         const float sun[8] = {};
-        auto buildings = [&]() { if (CountMode()) return; TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); };
+        auto buildings = [&]() {
+            if (CountMode()) return;
+            const int rocks = Live().rocks;
+            HubSpike::SetTerrainInGbuf(rocks < 2);   // TERRAIN-mode rocks have no ground program here yet: rocks=2 draws them with their empty (white) texture, to see where they are
+            TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_);
+            if (rocks) TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_);
+        };
         if (rung >= 3) buildings();
         static const bool grass_first = !getenv("MD_ONEPASS_GRASSLAST");   // blades before the ground, which early depth then skips under them (MD_ONEPASS_GRASSLAST: the other order)
         const float gcam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
