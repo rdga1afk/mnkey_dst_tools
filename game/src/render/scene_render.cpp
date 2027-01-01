@@ -193,7 +193,7 @@ void SceneRender::Init() {
         // the remaining share. kInnerSteps == number of _mark(...) calls
         // in this function (BiomeRegistry load .. "Init() total" below).
         if (SplashScreen::Get().IsReady()) {
-            constexpr int   kInnerSteps = 13;
+            constexpr int   kInnerSteps = 12;
             constexpr float kOuterShare = 0.12f;
             ++_splash_inner_step;
             float frac = kOuterShare + (1.f - kOuterShare) *
@@ -353,8 +353,8 @@ void SceneRender::Init() {
         _mark("terrain.Init");
         terrain.InitKenshiOverlay("game/data/textures/md_terrain.dds");
         _mark("InitKenshiOverlay");
-        terrain.InitGroundTextureArray();
-        _mark("InitGroundTextureArray (2x125-layer DDS)");
+        // No InitGroundTextureArray in the game: both renderers take only the colour map and the overlay mask from the terrain
+        // renderer; the one pass that sampled the 2x125-layer arrays has no shader since 14.11 (coordinator 8286120369). The editor loads its own.
         terrain.InitDetailArray("", 1);   // a built-in 1-layer stub: no shader reads the array (#138), it only has to exist as a binding
         _mark("InitDetailArray (stub, 1 layer)");
         terrain.InitGroundBaked("game/data/textures/md_ground_baked.dds");
