@@ -20,8 +20,8 @@ for (int i = 0; i < n; ++i)
 ```
 
 ## Rule M-A (platform isolation)
-Only `main.cpp` includes `platform/input.h` / `audio.h` / `window.h`. `#include "platform_input.h"` outside `main.cpp` / `EditorMain.cpp` is forbidden.
-> The code contradicts this rule (`game_common.h`, `imgui_platform.h` and render files include the platform headers; `platform_input.h` and `EditorMain.cpp` do not exist). Removing or changing the rule is the owner's decision (listed in `docs/research/DOC_SYNC_2027-01-01.md`).
+Only `main.cpp` includes `platform/input.h` / `audio.h` / `window.h`.
+> The code contradicts this rule: `game_common.h`, `imgui_platform.h` and render files include the platform headers. Not decided yet.
 
 ## No std::vector / malloc in the hot path
 Fixed arrays `[MAX_N]`; no allocation in combat, AI and navigation ticks.
