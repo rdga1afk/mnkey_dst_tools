@@ -43,7 +43,8 @@ struct Frame {
 
 bool Init(SDL_GPUDevice* dev, const std::string& kenshi_dir);
 bool Ready();
-void SetMesh(Mesh&& m);   // render thread
+void SetMesh(Mesh&& m);   // render thread; drawn after the next FlushUpload
+void FlushUpload(SDL_GPUCommandBuffer* cmd, bool split);   // outside any pass, in the frame's command buffer; split: a piece per call (needs a call every frame)
 double TakeUploadMs();    // milliseconds SetMesh took since the last call (the frame log)
 void Record(const Frame& f);
 size_t Blades();

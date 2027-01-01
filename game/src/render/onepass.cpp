@@ -1107,7 +1107,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     if (Grass() || Live().rocks) {   // R15: the exe pager's blades (range 50 m, density 1); key "rocks": the medium objects of the same streamer (range 100 m)
         static bool on = false;
         if (!on) { on = true; TownFoliage::Get().SetGrassExe(true); TownFoliage::Get().SetEnabled(true, 100.f); TownFoliage::Get().SetGrass(true, 50.f, 1.f); }
-        timed(1, [&] { TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z); });
+        timed(1, [&] { TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z); md::grasspass::FlushUpload(cmd, true); });
     }
     md::nav::NavWorld::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);   // once a frame, as the chain's CullAndPrepass does
     // NPC bodies and hair (key "npc"): bones and visible lists before any pass

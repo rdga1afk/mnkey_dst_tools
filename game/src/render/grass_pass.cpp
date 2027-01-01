@@ -26,9 +26,16 @@ struct State {
     SDL_GPUGraphicsPipeline* one[2] = {}; SDL_GPUShader* one_fs[2] = {};   // one pass: 0 per pixel, 1 per vertex (E3)
     SDL_GPUSampler* smp = nullptr;
     GpuTexture none;                       // interiorClip: (0, 0, 0, 0) = no interior clip
-    SDL_GPUBuffer *vbo = nullptr, *ibo = nullptr;
     Mesh mesh;
-    std::vector<std::unique_ptr<GpuTexture>> tex;   // one per run
+    std::vector<GpuTexture*> tex;   // one per run, into `sprites`
+    std::map<std::string, std::unique_ptr<GpuTexture>> sprites;   // by install file, for the life of the pass: a swap loads only a name not seen
+    // Two buffer sets written in turn: a new mesh goes into the one not drawn, a piece per frame, and is switched to when complete (the GPU may still read
+    // the drawn one). Buffers are kept and grown only when too small; one staging buffer for both.
+    struct Set { SDL_GPUBuffer *vbo = nullptr, *ibo = nullptr; uint32_t vbo_cap = 0, ibo_cap = 0; } set[2];
+    int cur = 0;
+    SDL_GPUTransferBuffer* staging = nullptr; uint32_t staging_cap = 0, copied = 0;
+    Mesh next; std::vector<GpuTexture*> next_tex;   // the mesh being copied
+    bool pending = false, live = false;   // a mesh waiting for FlushUpload; `set[cur]` holds `mesh`
     float phase = 0.f;
     bool ready = false;
 };
@@ -59,20 +66,15 @@ struct Ub {
     }
 };
 
-SDL_GPUBuffer* Upload(const void* data, uint32_t bytes, SDL_GPUBufferUsageFlags usage) {
-    SDL_GPUBufferCreateInfo bi = {}; bi.usage = usage; bi.size = bytes;
-    SDL_GPUBuffer* b = SDL_CreateGPUBuffer(S.dev, &bi);
-    SDL_GPUTransferBufferCreateInfo ti = {}; ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD; ti.size = bytes;
-    SDL_GPUTransferBuffer* t = SDL_CreateGPUTransferBuffer(S.dev, &ti);
-    if (!b || !t) { if (b) SDL_ReleaseGPUBuffer(S.dev, b); if (t) SDL_ReleaseGPUTransferBuffer(S.dev, t); return nullptr; }
-    void* p = SDL_MapGPUTransferBuffer(S.dev, t, false); memcpy(p, data, bytes); SDL_UnmapGPUTransferBuffer(S.dev, t);
-    SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(S.dev);
-    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cb);
-    SDL_GPUTransferBufferLocation src = { t, 0 }; SDL_GPUBufferRegion dst = { b, 0, bytes };
-    SDL_UploadToGPUBuffer(cp, &src, &dst, false);
-    SDL_EndGPUCopyPass(cp); SDL_SubmitGPUCommandBuffer(cb);
-    SDL_ReleaseGPUTransferBuffer(S.dev, t);
-    return b;
+// room for `bytes` in a buffer that is kept: a new one, half as big again, only when the old is too small
+bool Room(SDL_GPUBuffer*& b, uint32_t& cap, uint32_t bytes, SDL_GPUBufferUsageFlags usage) {
+    if (b && cap >= bytes) return true;
+    if (b) SDL_ReleaseGPUBuffer(S.dev, b);
+    cap = bytes + bytes / 2;
+    SDL_GPUBufferCreateInfo bi = {}; bi.usage = usage; bi.size = cap;
+    b = SDL_CreateGPUBuffer(S.dev, &bi);
+    if (!b) cap = 0;
+    return b != nullptr;
 }
 
 // wind phase += dt (s) x speed 0.3 x pi, wrapped at 2 pi; time = phase, frequency = 2.0 (the distribution), direction = wind (1, 0, 0) x sway length (wind factor x 3).
@@ -203,32 +205,80 @@ bool Init(SDL_GPUDevice* dev, const std::string& kd) {
 }
 
 bool Ready() { return S.ready; }
-size_t Blades() { return S.mesh.blades; }
+size_t Blades() { return S.pending ? S.next.blades : S.mesh.blades; }
 
 static double s_upload_ms = 0.0;
+static uint64_t s_tex_ns = 0;
+static double s_copy_worst = 0.0, s_copy_sum = 0.0;
+static int s_copy_frames = 0;
+constexpr uint32_t kCopyPerFrame = 4u << 20;   // bytes of a replacing mesh copied in one frame
 double TakeUploadMs() { const double v = s_upload_ms; s_upload_ms = 0.0; return v; }
 void SetMesh(Mesh&& m) {
     if (!S.ready) return;
     const uint64_t t0 = SDL_GetTicksNS();
-    if (S.vbo) { SDL_ReleaseGPUBuffer(S.dev, S.vbo); S.vbo = nullptr; }
-    if (S.ibo) { SDL_ReleaseGPUBuffer(S.dev, S.ibo); S.ibo = nullptr; }
-    for (auto& t : S.tex) if (t) t->Shutdown();
-    S.tex.clear();
-    S.mesh = std::move(m);
-    if (S.mesh.idx.empty()) return;
-    S.vbo = Upload(S.mesh.verts.data(), (uint32_t)(S.mesh.verts.size() * sizeof(Vertex)), SDL_GPU_BUFFERUSAGE_VERTEX);
-    S.ibo = Upload(S.mesh.idx.data(), (uint32_t)(S.mesh.idx.size() * 4), SDL_GPU_BUFFERUSAGE_INDEX);
-    for (const std::string& sp : S.mesh.sprites) {
-        auto t = std::make_unique<GpuTexture>();
-        if (!t->InitFromFile((S.kd + "/" + (sp.rfind("./", 0) == 0 ? sp.substr(2) : sp)).c_str())) fprintf(stderr, "[Grass] texture missing: %s\n", sp.c_str());
-        S.tex.push_back(std::move(t));
+    S.pending = !m.idx.empty();
+    S.copied = 0; s_copy_worst = s_copy_sum = 0.0; s_copy_frames = 0;
+    if (!S.pending) { S.live = false; S.mesh = std::move(m); S.tex.clear(); S.next = Mesh{}; S.next_tex.clear(); return; }
+    S.next = std::move(m);
+    S.next_tex.clear();
+    for (const std::string& sp : S.next.sprites) {
+        std::unique_ptr<GpuTexture>& t = S.sprites[sp];
+        if (!t) {
+            t = std::make_unique<GpuTexture>();
+            if (!t->InitFromFile((S.kd + "/" + (sp.rfind("./", 0) == 0 ? sp.substr(2) : sp)).c_str())) fprintf(stderr, "[Grass] texture missing: %s\n", sp.c_str());
+        }
+        S.next_tex.push_back(t.get());
     }
-    s_upload_ms += (double)(SDL_GetTicksNS() - t0) / 1e6;
-    fprintf(stderr, "[Grass] mesh: %zu blades, %zu verts, %zu indices, %zu runs, SetMesh %.1f ms\n", S.mesh.blades, S.mesh.verts.size(), S.mesh.idx.size(), S.mesh.runs.size(), (double)(SDL_GetTicksNS() - t0) / 1e6);
+    s_tex_ns = SDL_GetTicksNS() - t0;
+    s_upload_ms += (double)s_tex_ns / 1e6;
+}
+
+// The waiting mesh into the other buffer set, recorded in the frame's own command buffer (outside any pass): no submit of its own. `split` copies a
+// piece per call while an older mesh is still drawn; with nothing drawn yet the whole mesh goes at once.
+void FlushUpload(SDL_GPUCommandBuffer* cmd, bool split) {
+    if (!S.ready || !S.pending || !cmd) return;
+    const uint64_t t0 = SDL_GetTicksNS();
+    const uint32_t vb = (uint32_t)(S.next.verts.size() * sizeof(Vertex)), ib = (uint32_t)(S.next.idx.size() * 4), total = vb + ib;
+    State::Set& to_set = S.set[S.cur ^ 1];
+    if (!Room(to_set.vbo, to_set.vbo_cap, vb, SDL_GPU_BUFFERUSAGE_VERTEX) || !Room(to_set.ibo, to_set.ibo_cap, ib, SDL_GPU_BUFFERUSAGE_INDEX)) return;
+    if (!S.staging || S.staging_cap < total) {
+        if (S.staging) SDL_ReleaseGPUTransferBuffer(S.dev, S.staging);
+        SDL_GPUTransferBufferCreateInfo ti = {}; ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD; ti.size = total + total / 2;
+        S.staging = SDL_CreateGPUTransferBuffer(S.dev, &ti);
+        S.staging_cap = S.staging ? ti.size : 0;
+        S.copied = 0;
+        if (!S.staging) return;
+    }
+    const bool first = S.copied == 0;   // the first piece cycles both buffers, the later ones add to the same
+    const uint32_t from = S.copied, end = split && S.live ? std::min(total, from + kCopyPerFrame) : total;
+    char* to = static_cast<char*>(SDL_MapGPUTransferBuffer(S.dev, S.staging, first));
+    if (!to) return;
+    const uint32_t vend = std::min(end, vb), istart = std::max(from, vb);
+    if (from < vend) std::memcpy(to + from, reinterpret_cast<const char*>(S.next.verts.data()) + from, vend - from);
+    if (istart < end) std::memcpy(to + istart, reinterpret_cast<const char*>(S.next.idx.data()) + (istart - vb), end - istart);
+    SDL_UnmapGPUTransferBuffer(S.dev, S.staging);
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    if (from < vend) {
+        SDL_GPUTransferBufferLocation src = { S.staging, from }; SDL_GPUBufferRegion dst = { to_set.vbo, from, vend - from };
+        SDL_UploadToGPUBuffer(cp, &src, &dst, first);
+    }
+    if (istart < end) {
+        SDL_GPUTransferBufferLocation src = { S.staging, istart }; SDL_GPUBufferRegion dst = { to_set.ibo, istart - vb, end - istart };
+        SDL_UploadToGPUBuffer(cp, &src, &dst, istart == vb);
+    }
+    SDL_EndGPUCopyPass(cp);
+    S.copied = end;
+    const double copy = (double)(SDL_GetTicksNS() - t0) / 1e6;
+    s_upload_ms += copy; s_copy_sum += copy; s_copy_worst = std::max(s_copy_worst, copy); ++s_copy_frames;
+    if (end < total) return;
+    S.mesh = std::move(S.next); S.next = Mesh{}; S.tex = S.next_tex; S.cur ^= 1; S.copied = 0; S.pending = false; S.live = true;
+    fprintf(stderr, "[Grass] mesh: %zu blades, %zu verts, %zu indices, %zu runs, textures %.2f ms, buffers %.2f ms over %d frames, worst frame %.2f ms\n",
+            S.mesh.blades, S.mesh.verts.size(), S.mesh.idx.size(), S.mesh.runs.size(), (double)s_tex_ns / 1e6, s_copy_sum, s_copy_frames, s_copy_worst);
 }
 
 void Record(const Frame& f) {
-    if (!S.ready || !S.vbo || !S.ibo || !f.cmd || !f.terrain_depth || !f.view_proj) return;
+    FlushUpload(f.cmd, false);   // the chain may record only when its picture changes: no split
+    if (!S.ready || !S.live || !f.cmd || !f.terrain_depth || !f.view_proj) return;
     SDL_GPUColorTargetInfo cti[3] = {};
     for (int i = 0; i < 3; ++i) { cti[i].texture = f.target[i]; cti[i].load_op = f.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; cti[i].store_op = SDL_GPU_STOREOP_STORE; }
     cti[0].clear_color = { 0.f, 0.5f, 0.f, 0.f };   // albedo = YCoCg with the chroma at 0.5 = neutral: decodePixel (gbuffer.hlsl edgeFilterChroma) borrows chroma from the neighbours, a texel cleared to 0 gave a chroma of -0.5 to every dark or isolated blade pixel (the magenta specks)
@@ -241,8 +291,8 @@ void Record(const Frame& f) {
     const float thr = 0.6f, far1 = f.far_clip, vpt4[4] = { (float)f.w, (float)f.h, 1.f / (float)f.w, 1.f / (float)f.h }, wh = -1e5f, wet = 0.f, tol = 0.f;
     fu.set("md_threshold", &thr, 1); fu.set("md_farClip", &far1, 1); fu.set("md_cameraPos", f.cam, 3); fu.set("md_viewport", vpt4, 4); fu.set("md_waterHeightRel", &wh, 1); fu.set("md_wetness", &wet, 1); fu.set("md_depthTol", &tol, 1);
     SDL_BindGPUGraphicsPipeline(rp, S.pipe);
-    SDL_GPUBufferBinding vb = { S.vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
-    SDL_GPUBufferBinding ib = { S.ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_GPUBufferBinding vb = { S.set[S.cur].vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+    SDL_GPUBufferBinding ib = { S.set[S.cur].ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
     SDL_PushGPUFragmentUniformData(f.cmd, 0, fu.b.data(), (Uint32)fu.b.size());
     SDL_GPUViewport vp = { 0.f, 0.f, (float)f.w, (float)f.h, 0.f, 1.f }; SDL_SetGPUViewport(rp, &vp);
@@ -295,12 +345,12 @@ bool InitOnePass(const char* fragment_spv, SDL_GPUTextureFormat colour, const ch
 }
 
 void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* view_proj, const float* cam, float dt, void (*bind_shading)(SDL_GPURenderPass*, SDL_GPUCommandBuffer*, void*), void* user, bool vertices_only, int slot) {
-    if (!S.one[slot] || !S.vbo || !S.ibo) return;
+    if (!S.one[slot] || !S.live) return;
     static const bool still = getenv("MD_ONEPASS_GRASSSTILL") != nullptr;   // picture comparisons: no wind
     const Ub vu = VertexUniforms(view_proj, cam, still ? 0.f : dt);
     SDL_BindGPUGraphicsPipeline(rp, S.one[slot]);
-    SDL_GPUBufferBinding vb = { S.vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
-    SDL_GPUBufferBinding ib = { S.ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_GPUBufferBinding vb = { S.set[S.cur].vbo, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+    SDL_GPUBufferBinding ib = { S.set[S.cur].ibo, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     SDL_PushGPUVertexUniformData(cmd, 0, vu.b.data(), (Uint32)vu.b.size());
     bind_shading(rp, cmd, user);
     const SDL_Rect one_pixel = { 0, 0, 1, 1 };   // measurement: the vertex cost alone
@@ -344,13 +394,13 @@ void DrawOnePass(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void Shutdown() {
     if (!S.dev) return;
     for (int i = 0; i < 2; ++i) { if (S.one[i]) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one[i]); if (S.one_fs[i]) SDL_ReleaseGPUShader(S.dev, S.one_fs[i]); }
-    if (S.vbo) SDL_ReleaseGPUBuffer(S.dev, S.vbo);
-    if (S.ibo) SDL_ReleaseGPUBuffer(S.dev, S.ibo);
+    for (State::Set& b : S.set) { if (b.vbo) SDL_ReleaseGPUBuffer(S.dev, b.vbo); if (b.ibo) SDL_ReleaseGPUBuffer(S.dev, b.ibo); }
+    if (S.staging) SDL_ReleaseGPUTransferBuffer(S.dev, S.staging);
     if (S.pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.pipe);
     if (S.vs.sh) SDL_ReleaseGPUShader(S.dev, S.vs.sh);
     if (S.fs.sh) SDL_ReleaseGPUShader(S.dev, S.fs.sh);
     if (S.smp) SDL_ReleaseGPUSampler(S.dev, S.smp);
-    for (auto& t : S.tex) if (t) t->Shutdown();
+    for (auto& t : S.sprites) if (t.second) t.second->Shutdown();
     S.none.Shutdown();
     S = State{};
 }
