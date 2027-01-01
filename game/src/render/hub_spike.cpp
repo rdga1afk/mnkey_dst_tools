@@ -508,9 +508,9 @@ void HubSpike::Draw(
 }
 
 // TERRAIN-mode batches into the terrain G-buffer (feature_gbuf.vert + terrain_gbuffer_mini.frag, as FeatureScatterSystem::DrawGbuf): range and frustum culled per instance.
-void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* fr) {
+void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* fr, GpuPipeline* own, uint64_t slot_mask) {
     static GpuPipeline pipe; static bool tried = false;
-    if (!tried) {
+    if (!own && !tried) {
         tried = true;
         GpuPipeline::Desc pd;
         pd.vert_path = "shaders/feature_gbuf.vert"; pd.frag_path = "shaders/terrain_gbuffer_mini.frag";
@@ -534,7 +534,7 @@ void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, c
         Batch& b = batches_[i];
         if (!b.terrain) continue;
         int n = 0;
-        auto flush = [&]() { if (n > 0) b.r.DrawGbuf(rp, cmd, pipe, gp, gq, n, vp16, gs, gl); n = 0; };
+        auto flush = [&]() { if (n > 0) b.r.DrawGbuf(rp, cmd, own ? *own : pipe, gp, gq, n, vp16, gs, own ? nullptr : gl); n = 0; };
         for (int k = 0; k < b.count; ++k) {
             const int o = b.first + k;
             const float x = pos_[o*3], y = pos_[o*3+1], z = pos_[o*3+2], r = b.radius * scale_[o];
@@ -542,6 +542,7 @@ void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, c
             bool out = false;
             if (fr) for (int p = 0; p < 4; ++p) if (pn[p][0] * x + pn[p][1] * y + pn[p][2] * z + pn[p][3] < -r) { out = true; break; }
             if (out) continue;
+            if (slot_mask != ~0ull && !(slot_mask >> (md::GroundSlotAt(x, z) & 63) & 1)) continue;
             memcpy(gp + n * 3, pos_ + o * 3, 12); memcpy(gq + n * 4, quat_ + o * 4, 16); gs[n] = scale_[o]; gl[n] = (float)md::GroundSlotAt(x, z);
             if (++n == PropRenderer::MAX_PROPS) flush();
         }

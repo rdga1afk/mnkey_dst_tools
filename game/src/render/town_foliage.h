@@ -27,7 +27,7 @@ public:
     void SetGrassExe(bool on) { grass_exe_ = on; grass_shown_ = false; }   // the exe's pager + install program (MD_GRASS=1 sets it at start; md.set_grass)
     void Tick(float cam_x, float cam_z);   // main thread, before the render passes
     void Draw(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, const float* sun32, float cam_x, float cam_z, const float* frustum16);
-    void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);   // TERRAIN-mode rocks into the terrain G-buffer (#176 path)
+    void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16, GpuPipeline* own = nullptr, uint64_t slot_mask = ~0ull);   // TERRAIN-mode rocks into the terrain G-buffer (#176 path); own / slot_mask: as HubSpike::DrawGbuf
     void Shutdown();
     static constexpr float REGEN_M = 12.f;
     static constexpr size_t MAX_BLADES = 20000;

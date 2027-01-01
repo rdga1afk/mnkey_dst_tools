@@ -217,7 +217,7 @@ void TownFoliage::Draw(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, co
     }
 }
 
-void TownFoliage::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16) {
+void TownFoliage::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16, GpuPipeline* own, uint64_t slot_mask) {
     if (!enabled_) return;
-    for (auto& z : zones_) if (z->hs && z->hs->Active()) z->hs->DrawGbuf(rp, cmd, vp16, cam_x, cam_z, frustum16);
+    for (auto& z : zones_) if (z->hs && z->hs->Active()) z->hs->DrawGbuf(rp, cmd, vp16, cam_x, cam_z, frustum16, own, slot_mask);
 }
