@@ -8,6 +8,7 @@
 #include "horizon_cull.h"
 #include "town_buildings.h"
 #include "npc_skin_live.h"
+#include <monkey_dust/nav/nav_world.h>
 #include "ground_live_driver.h"
 #include "scene_render.h"
 #include "sky_clouds.h"
@@ -913,6 +914,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
         if (!on) { on = true; TownFoliage::Get().SetGrassExe(true); TownFoliage::Get().SetEnabled(true, 100.f); TownFoliage::Get().SetGrass(true, 50.f, 1.f); }
         timed(1, [&] { TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z); });
     }
+    md::nav::NavWorld::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);   // once a frame, as the chain's CullAndPrepass does
     // NPC bodies and hair (key "npc"): bones and visible lists before any pass
     bool npc_on = npcs && Live().npc && !CountMode() && !Hdr() && rung >= 11 && g.install_state == 1 && md::npcskin::Ready()
         && md::npcskin::InitOnePass(md::GroundLiveDriver::Get().Pass(), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()));

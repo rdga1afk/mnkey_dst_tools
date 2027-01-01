@@ -45,7 +45,7 @@ bool g_terrain_light_clamp = true;
 bool g_terrain_per_layer_mip = true;
 void NpcRender::UploadAndSkin(FrameCtx& fc, const MdCamera& cam,
                               float now_s, float dt, float logic_accum,
-                              MdEntity player_entity, float cam_x, float cam_z)
+                              MdEntity player_entity, float cam_x, float cam_z, bool particles)
 {
 md::GpuProfiler::Get().BeginPass("Upload+Skinning");
 fc.ac = TransformSoA::Get().active_count;
@@ -370,22 +370,17 @@ if (mesh.loaded && AnimationSoA::Get().SDLBonesBuffer()) {
     if (max_slot >= 0) {
         const int upload_bytes = (max_slot + 1) * MAX_SKIN_BONES * 16 * (int)sizeof(float);
         AnimationSoA::Get().UploadBonesInCmd(fc.cmd, s_all_bones, upload_bytes);
+        static int logged_slot = -1;
+        if (max_slot > logged_slot) { logged_slot = max_slot; fprintf(stderr, "[NPC] bones uploaded for slots 0..%d (%d bytes)\n", max_slot, upload_bytes); }
     }
 }
                     md::GpuProfiler::Get().EndPass(); // Upload+Skinning
-fc.p_count = ParticleRenderer::Get().PrepareSDLGPU(fc.cmd, cam.pos);
+if (particles) fc.p_count = ParticleRenderer::Get().PrepareSDLGPU(fc.cmd, cam.pos);
 }
 
-void NpcRender::CullAndPrepass(FrameCtx& fc, const MdCamera& cam)
+// the NPC part of CullAndPrepass: cull, tier split, the visible-index buffer; all the one-pass renderer takes of it
+void NpcRender::CullNpcs(FrameCtx& fc, const MdCamera& cam)
 {
-// render-pass-graph-2026-09-03: t01_count_/t2_count_/vis_buf are class
-// members, not locals -- returning here leaves them at last frame's
-// values (stale visibility/counts, not uninitialized), same accepted
-// "opt-out, previous state persists" behavior as evsm_shadow's own gate
-// (npc_render_init.cpp). Debug/profiling toggle to isolate this CPU
-// cull loop's cost; downstream draw sites still read whatever t01_count_/
-// t2_count_ were last set to.
-if (!md::RenderPassGraph::Get().IsEnabled("cull_prepass")) return;
 // NPC cull — 2 LOD-tier draw commands. CPU, not GPU compute, since 2026-08-09
 // (user directive, part 2/3 of the "shrink Filament-blocker surface" work
 // alongside OIT removal and ZoneGroundLayers SSBO->texture -- see
@@ -468,6 +463,19 @@ if (fc.ac > 0 && index_count > 0) {
     }
     vis_buf.UploadInCmd(fc.cmd, visible_indices, (int)sizeof(uint32_t) * (md::npcskin::kHairRegionBase + md::npcskin::HairGroupCount()) * MAX_ANIMATED_NPC);
 }
+}
+
+void NpcRender::CullAndPrepass(FrameCtx& fc, const MdCamera& cam)
+{
+// render-pass-graph-2026-09-03: t01_count_/t2_count_/vis_buf are class
+// members, not locals -- returning here leaves them at last frame's
+// values (stale visibility/counts, not uninitialized), same accepted
+// "opt-out, previous state persists" behavior as evsm_shadow's own gate
+// (npc_render_init.cpp). Debug/profiling toggle to isolate this CPU
+// cull loop's cost; downstream draw sites still read whatever t01_count_/
+// t2_count_ were last set to.
+if (!md::RenderPassGraph::Get().IsEnabled("cull_prepass")) return;
+CullNpcs(fc, cam);
 
 // ImGui: upload vertex/index data via copy pass — MUST be before any render pass.
 #if defined(MONKEY_DUST_EDITOR)

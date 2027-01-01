@@ -228,8 +228,8 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                 Npcs& n = *static_cast<Npcs*>(u); NpcRender& r = *n.self;
                 if (!r.init || !r.skin_live_ || r.index_count <= 0 || !r.vbuf.SDLBuffer() || !r.ibuf.SDLBuffer() || !r.vis_buf.SDLBuffer()) return false;
                 FrameCtx fc{}; fc.cmd = cmd;
-                r.UploadAndSkin(fc, *n.cam, n.now_s, n.dt, n.accum, n.player, n.x, n.z);
-                r.CullAndPrepass(fc, *n.cam);
+                r.UploadAndSkin(fc, *n.cam, n.now_s, n.dt, n.accum, n.player, n.x, n.z, false);   // no particles here
+                r.CullNpcs(fc, *n.cam);   // not CullAndPrepass: that goes on to draw the old renderer's ground
                 return true;
             },
             [](void* u, md::npcskin::Frame& f) { static_cast<Npcs*>(u)->self->FillSkinInstances(f); } };

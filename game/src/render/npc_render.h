@@ -202,8 +202,9 @@ private:
     friend void md_settings_render_size(int*, int*, int*, int*); // F3 Settings tab (npc_render_deferred.cpp)
     void UploadAndSkin(FrameCtx& fc, const MdCamera& cam,
                        float now_s, float dt, float logic_accum,
-                       MdEntity player_entity, float cam_x, float cam_z);
+                       MdEntity player_entity, float cam_x, float cam_z, bool particles = true);
     void CullAndPrepass(FrameCtx& fc, const MdCamera& cam);
+    void CullNpcs(FrameCtx& fc, const MdCamera& cam);
     void NpcDepthPrepass(FrameCtx& fc, const MdCamera& cam, bool alias);   // #207 H13.3
     void DrawScene(FrameCtx& fc, const MdCamera& cam, float now_s,
                    MdEntity player_entity,
