@@ -169,7 +169,7 @@ should_compile shaders/terrain_shading_screenspace.frag && compile_vulkan shader
 
 echo ""
 echo "── Props / Vegetation / World ────────────────────────────────"
-for s in shaders/onepass_depth.frag shaders/onepass_count.frag shaders/onepass_terrain.frag shaders/onepass_hub.vert shaders/onepass_hub.frag shaders/onepass_hub_cut.frag shaders/onepass_fs.vert shaders/onepass_sky.frag shaders/onepass_copy.frag shaders/onepass_fxaa.frag shaders/prop.vert shaders/prop.frag shaders/prop_tri.frag shaders/prop_cut.frag shaders/feature_gbuf.vert shaders/hub_inst.vert shaders/hzb_down.frag shaders/hub_flat.frag shaders/hub_alpha.frag \
+for s in shaders/onepass_depth.frag shaders/onepass_count.frag shaders/onepass_terrain.frag shaders/onepass_hub.vert shaders/onepass_hub.frag shaders/onepass_hub_cut.frag shaders/onepass_fs.vert shaders/onepass_sky.frag shaders/onepass_skydome.vert shaders/onepass_copy.frag shaders/onepass_fxaa.frag shaders/prop.vert shaders/prop.frag shaders/prop_tri.frag shaders/prop_cut.frag shaders/feature_gbuf.vert shaders/hub_inst.vert shaders/hzb_down.frag shaders/hub_flat.frag shaders/hub_alpha.frag \
          shaders/world_pin.vert shaders/world_pin.frag \
          shaders/overlay.vert shaders/overlay.frag \
          shaders/mygui.vert shaders/mygui.frag; do

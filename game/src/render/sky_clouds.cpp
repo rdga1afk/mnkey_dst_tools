@@ -76,7 +76,7 @@ void InitWeather() {
 
 struct WeatherOverride { bool on = false; float cloud_offset = 0.f, darkness = 0.f, wetness = 0.f; } gov;
 
-struct State { bool tried = false, ok = false; GpuPipeline pipe; GpuTexture clouds, normal, tile; } g;
+struct State { bool tried = false, ok = false; GpuPipeline pipe, pipe_rgb; GpuTexture clouds, normal, tile; } g;
 
 void Init() {
     g.tried = true;
@@ -96,6 +96,8 @@ void Init() {
     pd.has_depth_target = true; pd.raster.depth_test = true; pd.raster.depth_write = false; pd.raster.cull_back = false;
     pd.raster.blend_enable = true;   // SkyX layer: scene_blend alpha_blend
     if (!g.pipe.Create(pd)) { fprintf(stderr, "[SkyClouds] pipeline create failed\n"); return; }
+    pd.color_rgb_only = true;
+    if (!g.pipe_rgb.Create(pd)) { fprintf(stderr, "[SkyClouds] colour-only pipeline create failed\n"); return; }
     g.ok = true;
     fprintf(stderr, "[SkyClouds] SkyX_Clouds.hlsl from the install: %s %.1f ms\n", cf.from_cache ? "cache" : "compiled", cf.compile_ms);
 }
@@ -109,7 +111,7 @@ void SetWeatherOverride(bool on, float cloud_offset, float darkness, float wetne
 float OverrideWetness() { return gov.on ? gov.wetness : 0.f; }
 double ClockHours() { return gw.minutes / 60.0; }
 float WeatherHaze() { return (!gov.on && gw.ok) ? gw.world.Out().haze : 0.f; }
-void Draw(GpuPassView& pv, const MdCamera& cam, float hours) {
+void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha) {
     if (!getenv("MD_SKY_INSTALL")) return;
     if (!g.tried) Init();
     if (!g.ok) return;
@@ -133,12 +135,12 @@ void Draw(GpuPassView& pv, const MdCamera& cam, float hours) {
     float f[24] = { zen.x, zen.y, zen.z, 0.f,  ml.colour.x, ml.colour.y, ml.colour.z, ml.w,  ks.atmosphere.exposure, 100.f, 0.001f, 0.f,
                     1.f, 1.f, 0.25f, 0.01f,  0.05f, 1.f, 3.f, cloud_offset,  darkness, 0.f, 0.f, 0.f };
     SDL_GPUTextureSamplerBinding tsb[3] = { { g.clouds.SDLTexture(), g.clouds.SDLSampler() }, { g.normal.SDLTexture(), g.normal.SDLSampler() }, { g.tile.SDLTexture(), g.tile.SDLSampler() } };
-    pv.BindPipeline(&g.pipe);
+    pv.BindPipeline(keep_alpha ? &g.pipe_rgb : &g.pipe);
     pv.BindFragmentSamplers(0, tsb, 3);
     pv.PushVertexUniforms(0, u, sizeof(u)); pv.PushFragmentUniforms(0, f, sizeof(f));
     pv.Draw(3, 1, 0, 0);
 }
 }
 #else
-namespace SkyClouds { float WeatherHaze() { return 0.f; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
+namespace SkyClouds { float WeatherHaze() { return 0.f; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float, bool) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
 #endif

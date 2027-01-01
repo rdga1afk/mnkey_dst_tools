@@ -6,7 +6,7 @@
 
 namespace SkyClouds {
 // Draw inside the open scene pass after the sky and the moons; `hours` = game hour.
-void Draw(GpuPassView& pv, const MdCamera& cam, float hours);
+void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha = false);   // keep_alpha: colour only, the target's alpha stays
 // The game clock in minutes since day 0 (the weather's time base); called once per frame before the draw.
 void SetClock(double minutes);
 // The camera in Kenshi world metres (0..29491), used to find the zone and its weather.

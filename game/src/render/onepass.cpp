@@ -9,6 +9,9 @@
 #include "town_buildings.h"
 #include "ground_live_driver.h"
 #include "scene_render.h"
+#include "sky_clouds.h"
+#include "sky_moons.h"
+#include "sky_panorama.h"
 #include <monkey_dust/io/fcs_gamedata.h>
 #include <monkey_dust/platform/window.h>
 #include <monkey_dust/render/biome_layer_arrays.h>
@@ -47,7 +50,7 @@ namespace {
 struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
 
 struct State {
-    GpuPipeline terrain, hub, hub_cut, sky, copy, prepass, count, fxaa;
+    GpuPipeline terrain, hub, hub_cut, sky, skydome, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
@@ -82,7 +85,7 @@ bool Hdr() { static const bool v = Flag("MD_ONEPASS_HDR"); return v; }
 SDL_GPUTextureFormat SceneFormat() { return Hdr() ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GPU_TEXTUREFORMAT_INVALID; }   // INVALID = the swapchain's
 // R14 arm B (MD_ONEPASS_EXPO=1): the scene stays RGBA8 and already exposed; after the frame its luminance is measured, divided by the exposure used in it,
 // adapted as AdaptLuminance_fp4 does (on the CPU, from a read-back 1-2 frames old), and the next frame's md_exposure = key / adapted
-bool Expo() { static const bool v = Flag("MD_ONEPASS_EXPO") && !Hdr(); return v; }
+bool Expo();   // live key "expo"
 struct LumSlot { SDL_GPUTransferBuffer* tb = nullptr; SDL_GPUFence* fence = nullptr; float exposure = 0.f, dt = 0.f; };
 struct Exposure : md::OnepassExposure { LumSlot slot[3]; int next = 0; };
 Exposure g_expo;
@@ -127,12 +130,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; };   // aa: 0 off, 1 CMAA 2, 2 FXAA
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a ? 0 : !strcmp(a, "fxaa") ? 2 : 1 };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0 };
     }();
     return s;
 }
@@ -140,7 +143,8 @@ LiveSwitches& Live() {
 // MD_ONEPASS_FULL=1: the whole agreed set (coordinator 8258414705). A variable already set wins, so one step is turned off by its own: =0 (MD_ONEPASS_OWNDEF= for fog volume and exposure, MD_ONEPASS_FIF=1).
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
-        {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"} };
+        {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
@@ -389,7 +393,8 @@ void PrintCover(SDL_GPUDevice* dev) {
 
 // A1 switches: MD_ONEPASS_PREPASS=1 lays the ground depth first and shades with depth EQUAL; MD_ONEPASS_COUNT=1 replaces the ground shading by the fragment counter
 bool AntiAlias() { return Live().aa != 0; }
-bool Fxaa() { return Live().aa == 2; }   // MD_ONEPASS_AA: any value but "fxaa" = CMAA 2
+bool Fxaa() { return Live().aa == 2; }
+bool Expo() { return Live().expo && !Hdr(); }   // MD_ONEPASS_AA: any value but "fxaa" = CMAA 2
 bool Prepass() { static const bool on = getenv("MD_ONEPASS_PREPASS") != nullptr; return on; }
 bool CountMode() { static const bool on = getenv("MD_ONEPASS_COUNT") != nullptr; return on; }
 void GroundDepthState(GpuPipeline::Desc& t) {
@@ -448,12 +453,17 @@ void InitPipelines(SDL_GPUDevice* dev) {
     s.has_depth_target = true;
     s.vert_path = "shaders/onepass_fs.vert"; s.frag_path = "shaders/onepass_sky.frag";
     if (!g.sky.Create(s)) fprintf(stderr, "[onepass] ERROR sky pipeline\n");
+    {   // the install sky: panorama dome of sky_kenshi.frag behind everything
+        GpuPipeline::Desc d = s;
+        d.vert_path = "shaders/onepass_skydome.vert"; d.frag_path = "shaders/sky_kenshi.frag"; d.frag_samplers = 1; d.frag_uniform_bufs = 1;
+        if (!g.skydome.Create(d)) fprintf(stderr, "[onepass] ERROR sky dome pipeline\n");
+    }
     s.raster.depth_test = false; s.frag_path = "shaders/onepass_copy.frag"; s.frag_samplers = 1;
     if (!g.copy.Create(s)) fprintf(stderr, "[onepass] ERROR copy pipeline\n");
 
     SDL_GPUSamplerCreateInfo si{};
     g.nearest = SDL_CreateGPUSampler(dev, &si);
-    if (Fxaa()) {   // DE-398: onto the swapchain, no depth
+    {   // DE-398 FXAA: onto the swapchain, no depth
         GpuPipeline::Desc f = s;
         f.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         f.frag_path = "shaders/onepass_fxaa.frag"; f.has_depth_target = false;
@@ -717,10 +727,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa");
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -752,6 +762,11 @@ bool Set(const char* key, float v) {
     else if (!strcmp(key, "grass")) s.grass = v != 0.f;
     else if (!strcmp(key, "grassvlight")) s.vlight = v != 0.f;
     else if (!strcmp(key, "aa") && v >= 0.f && v <= 2.f) s.aa = (int)v;
+    else if (!strcmp(key, "expo")) {
+        if (s.expo != (v != 0.f)) static_cast<md::OnepassExposure&>(g_expo) = md::OnepassExposure{};   // starts settled again
+        s.expo = v != 0.f;
+    }
+    else if (!strcmp(key, "sky") && v >= 0.f && v <= 2.f) s.sky = (int)v;
     else return false;
     return true;
 }
@@ -769,6 +784,33 @@ bool Enabled() {
 }
 
 bool Grass() { static const bool v = Flag("MD_ONEPASS_GRASS"); return v; }
+
+// DE-395: the chain's sky in the one pass, after everything opaque: panorama dome (exposed as the frame is), moons, clouds; the last two leave the alpha alone
+void DrawInstallSky(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const MdCamera& cam, float aspect) {
+    md::GroundLiveFogParams fp{}; InstallFog(fp);   // the one exposure of the frame
+    const float hours = LightSystem::Get().current_hours;
+    const md::KsVec3 real = md::KenshiSkySettings().SunDirection(hours);
+    const Mat4 view = cam.ViewMatrix(); const float* v = mat4_ptr(view);
+    SkyUBO sky = {};
+    sky.cam_right[0] = v[0]; sky.cam_right[1] = v[4]; sky.cam_right[2] = v[8];
+    sky.cam_up[0]    = v[1]; sky.cam_up[1]    = v[5]; sky.cam_up[2]    = v[9];
+    sky.cam_fwd[0]   =-v[2]; sky.cam_fwd[1]   =-v[6]; sky.cam_fwd[2]   =-v[10];
+    sky.sun_dir[0] = real.x; sky.sun_dir[1] = real.y; sky.sun_dir[2] = real.z;
+    sky.horizon_col[0] = fp.exposure;
+    sky.horizon_col[1] = Live().sky == 1 ? 1.f : 0.f;
+    sky.fov_tan = tanf(cam.fovy * 0.00872664f); sky.aspect = aspect;
+    GpuPassView pv = GpuPassView::FromRaw(rp, cmd);
+    pv.BindPipeline(&g.skydome);
+    const SDL_GPUTextureSamplerBinding tb{ SkyPanorama::Get().Tex(), SkyPanorama::Get().Sampler() };
+    pv.BindFragmentSamplers(0, &tb, 1);
+    pv.PushFragmentUniforms(0, &sky, sizeof(sky));
+    pv.Draw(3, 1, 0, 0);
+    const float sun[3] = { real.x, real.y, real.z };
+    SkyMoons::Draw(pv, cam, sun, hours, true);
+    const SceneRender& sr = SceneRender::Get();
+    SkyClouds::SetCameraWorld((float)sr.zone_ox * CHUNK_SIZE + cam.pos.x - sr.tnoff_x, (float)sr.zone_oz * CHUNK_SIZE + cam.pos.z - sr.tnoff_z);
+    SkyClouds::Draw(pv, cam, hours, true);
+}
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
     if (!Grass() || !Live().grass || g.install_state != 1 || Rung() < 11 || !md::grasspass::Ready()) return;
@@ -806,6 +848,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     SDL_GPUCommandBuffer* cmd = dev.AcquireCommandBuffer();
     if (!cmd) return;
     const int rung = Rung();
+    if (Expo() && !md::GroundLiveHdr::Get().Ready() && !md::GroundLiveHdr::Get().Init(dev.SDLDevice())) fprintf(stderr, "[onepass] ERROR exposure chain\n");
     if (Expo() && md::GroundLiveHdr::Get().Ready()) ExposureTake(dev.SDLDevice());   // before the fog volume: one exposure for the whole frame
     if (!g.init) {
         g.init = true;
@@ -910,7 +953,6 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         g.depth = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
         if (g.color) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.color);
         g.color = nullptr;
-        if (Expo() && !md::GroundLiveHdr::Get().Init(dev.SDLDevice())) fprintf(stderr, "[onepass] ERROR exposure chain\n");
         if (scale < 1.f || AntiAlias() || Expo()) {
             di.format = SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()); di.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             g.color = SDL_CreateGPUTexture(dev.SDLDevice(), &di);
@@ -926,6 +968,13 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         fprintf(stderr, "[onepass] target %ux%u (swapchain %ux%u)\n", sw, sh, w, h);
     }
 
+    const bool sky_on = Live().sky > 0 && !Hdr() && !CountMode() && rung >= 8;
+    if (sky_on) {   // the panorama is its own render pass: before the scene pass
+        const md::KenshiSkySettings ks; const float hours = LightSystem::Get().current_hours;
+        const md::KsVec3 real = ks.SunDirection(hours), zen = ks.ZenithLight(hours); const auto ml = ks.GetMainLight(hours);
+        const float s3[3] = { real.x, real.y, real.z }, z3[3] = { zen.x, zen.y, zen.z }, c3[3] = { ml.colour.x, ml.colour.y, ml.colour.z };
+        SkyPanorama::Get().Update(cmd, s3, z3, c3);
+    }
     SDL_GPUColorTargetInfo ct{};
     ct.texture = g.color ? g.color : sc; ct.load_op = SDL_GPU_LOADOP_CLEAR; ct.store_op = SDL_GPU_STOREOP_STORE;
     ct.clear_color = { 0.38f, 0.50f, 0.68f, 1.f };
@@ -962,7 +1011,8 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         if (rung >= 10) SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
         if (rung == 2) buildings();
-        if (rung >= 8 && !CountMode() && !g.hdr && !Expo()) {
+        if (sky_on && SkyPanorama::Get().Ready()) DrawInstallSky(rp, cmd, cam, aspect);
+        else if (rung >= 8 && !CountMode() && !g.hdr && !Expo()) {
             SDL_BindGPUGraphicsPipeline(rp, g.sky.SDLPipeline());
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         }
