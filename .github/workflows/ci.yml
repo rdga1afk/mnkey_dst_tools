@@ -41,8 +41,9 @@ jobs:
       - name: Toolchain (Arch Linux Archive snapshot = the laptop's package set)
         run: |
           echo "Server = https://archive.archlinux.org/repos/${ARCH_DATE}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
-          pacman -Syyuu --noconfirm
-          pacman -S --noconfirm --needed base-devel clang cmake ninja git ccache zstd github-cli sdl3 lua54 mold freetype2 shaderc glslang python pkgconf gtest vulkan-headers vulkan-icd-loader
+          retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "attempt $i failed, waiting"; sleep $((i * 20)); done; return 1; }   # the archive server drops downloads now and then; what is already fetched stays in the cache
+          retry pacman -Syyuu --noconfirm --disable-download-timeout
+          retry pacman -S --noconfirm --disable-download-timeout --needed base-devel clang cmake ninja git ccache zstd github-cli sdl3 lua54 mold freetype2 shaderc glslang python pkgconf gtest vulkan-headers vulkan-icd-loader
           echo "$EXPECT" | tr '|' '\n' | while read -r n v; do
             got=$(pacman -Q "$n" | cut -d' ' -f2)
             echo "$n: laptop $v, container $got"
