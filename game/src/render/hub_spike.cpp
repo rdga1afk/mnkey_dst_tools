@@ -508,6 +508,21 @@ void HubSpike::Draw(
 }
 
 // TERRAIN-mode batches into the terrain G-buffer (feature_gbuf.vert + terrain_gbuffer_mini.frag, as FeatureScatterSystem::DrawGbuf): range and frustum culled per instance.
+uint64_t HubSpike::TerrainSlots(float cam_x, float cam_z) const {
+    uint64_t mask = 0;
+    for (int i = 0; i < batch_count_; ++i) {
+        const Batch& b = batches_[i];
+        if (!b.terrain) continue;
+        for (int k = 0; k < b.count; ++k) {
+            const int o = b.first + k;
+            const float x = pos_[o * 3], z = pos_[o * 3 + 2];
+            if (range_ > 0.f) { const float dx = x - cam_x, dz = z - cam_z, lim = range_ + b.radius * scale_[o]; if (dx * dx + dz * dz > lim * lim) continue; }
+            mask |= 1ull << (md::GroundSlotAt(x, z) & 63);
+        }
+    }
+    return mask;
+}
+
 void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* fr, GpuPipeline* own, uint64_t slot_mask) {
     static GpuPipeline pipe; static bool tried = false;
     if (!own && !tried) {
@@ -534,7 +549,7 @@ void HubSpike::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, c
         Batch& b = batches_[i];
         if (!b.terrain) continue;
         int n = 0;
-        auto flush = [&]() { if (n > 0) b.r.DrawGbuf(rp, cmd, own ? *own : pipe, gp, gq, n, vp16, gs, own ? nullptr : gl); n = 0; };
+        auto flush = [&]() { if (n > 0) b.r.DrawGbuf(rp, cmd, own ? *own : pipe, gp, gq, n, vp16, gs, own ? nullptr : gl, own == nullptr); n = 0; };
         for (int k = 0; k < b.count; ++k) {
             const int o = b.first + k;
             const float x = pos_[o*3], y = pos_[o*3+1], z = pos_[o*3+2], r = b.radius * scale_[o];

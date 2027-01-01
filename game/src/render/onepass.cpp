@@ -660,11 +660,14 @@ void DrawGroundRocks(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const flo
     const float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
     const bool lit = Rung() >= 11 && md_onepass_install_light(g.gl);
     md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+    const uint64_t present = TownFoliage::Get().TerrainSlots(cam.pos.x, cam.pos.z);
+    if (!present) return;
     uint64_t taken = 0;
     for (int k = 0; k <= g.ngroups; ++k) {   // one round per biome list of this frame, then the rest with the camera's list
         const md::GroundLiveGroup& grp = k < g.ngroups ? g.groups[k] : g.gg;
         const uint64_t mask = k < g.ngroups ? 1ull << (g.group_slot[k] & 63) : ~taken;
         taken |= mask;
+        if (!(mask & present)) continue;
         if (grp.biome_count < 1 || grp.biome_count > 4 || !g.rock[grp.biome_count - 1].SDLPipeline()) continue;
         SDL_BindGPUGraphicsPipeline(rp, g.rock[grp.biome_count - 1].SDLPipeline());
         pass.OnePassBind(rp, cmd, g.gf, grp, g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr);
