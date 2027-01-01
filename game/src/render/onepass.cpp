@@ -80,7 +80,7 @@ struct State {
     md::GroundLiveGroup gg, gg1;   // gg1: gg as a one-biome group, for the tile program
     md::GroundLiveLightParams gl;
     int install_state = 0;   // 0 not tried, 1 ready, -1 failed
-    GpuPipeline tile_draw[4], tile_bake[4], tile_cliff[4], tile_bake_nc[4], fogvol;
+    GpuPipeline tile_draw[4], tile_bake[4], tile_cliff[4], tile_bake_nc[4], tile_merge, fogvol;
     SDL_GPUTexture* fogvol_tex = nullptr;
 };
 State g;
@@ -147,12 +147,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; bool hublight; int hubvlight; float white; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; bool hublight; int hubvlight; float white; bool merge; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f, Flag("MD_ONEPASS_HUBLIGHT"), 1, 0.f };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f, Flag("MD_ONEPASS_HUBLIGHT"), 1, 0.f, Flag("MD_ONEPASS_MERGE") };
     }();
     return s;
 }
@@ -179,6 +179,8 @@ bool CliffLive() { static const bool v = getenv("MD_ONEPASS_CLIFFLIVE") != nullp
 double g_extra_mtex = 0.0;   // texels the steep-node rule adds, last frame
 NodeTile g_node_tile[md::TerrainLodTree::kMaxNodes];
 uint32_t g_tile_frame = 0;
+bool g_merged = false;                                       // this frame's nodes are in merged order (key "merge")
+uint8_t g_node_group[md::TerrainLodTree::kMaxNodes];         // merged order: the biome group of a node drawn on its own
 const md::TerrainLodNode* g_nodes = nullptr;   // this frame's nodes, for the per-node draws
 int g_baked = 0;
 long g_stat_live = 0, g_stat_coarse = 0, g_stat_want[5] = {};
@@ -607,6 +609,12 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
                 ok = ok && lspv && g.install[n - 1].Create(lv);
                 t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2;
                 if (n == 1) ok = g.tile_draw[0].Create(t);
+                if (n == 1) {   // key "merge": the same program taking the tile from the vertex stage
+                    const char* mspv = d.Pass().OnePassShader(1, false, 16);
+                    GpuPipeline::Desc m = t;
+                    m.vert_path = "shaders/terrain_quadtree_batched_lod_tile.vert"; m.frag_path = "onepass_tile_merge"; m.frag_spv_path = mspv;
+                    if (!mspv || !g.tile_merge.Create(m)) fprintf(stderr, "[onepass] ERROR merged tile pipeline\n");
+                }
                 if (CliffLive()) {
                     GpuPipeline::Desc c = t;
                     const char* cspv = d.Pass().OnePassShader(n, false, 3);
@@ -666,6 +674,34 @@ void GroupNodes(SDL_GPUDevice* dev, md::TerrainLodNode* nodes, int n, const floa
     }
 }
 
+// Key "merge": the live / steep nodes in their group order, then the nodes with a tile by class (the biggest tiles first: they are near) and near to far; the tile goes into the node data
+// (the level field, read by the merged vertex program) and the nodes are uploaded again.
+void OrderMerged(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, md::TerrainLodNode* nodes, int count, const float cam[3]) {
+    static md::TerrainLodNode src[md::TerrainLodTree::kMaxNodes];
+    static NodeTile tile[md::TerrainLodTree::kMaxNodes];
+    static uint8_t group[md::TerrainLodTree::kMaxNodes];
+    static struct Item { uint64_t key; int from; } item[md::TerrainLodTree::kMaxNodes];
+    int k = 0, first = 0;
+    for (int i = 0; i < count; ++i) {
+        while (k < g.ngroups - 1 && i >= first + g.group_count[k]) first += g.group_count[k++];
+        src[i] = nodes[i]; tile[i] = g_node_tile[i]; group[i] = (uint8_t)k;
+        const md::TerrainLodNode& n = nodes[i];
+        const float dx = std::max({ n.origin_x - cam[0], cam[0] - (n.origin_x + n.size), 0.f }), dz = std::max({ n.origin_z - cam[2], cam[2] - (n.origin_z + n.size), 0.f });
+        const bool group_ok = g.groups[k].biome_count >= 1 && g.groups[k].biome_count <= 4;
+        const bool own = (tile[i].live || tile[i].cliff) && group_ok;
+        item[i] = { own ? (uint64_t)i : ((uint64_t)(8 - tile[i].cls) << 32) + (uint64_t)(std::min(dx * dx + dz * dz, 4e9f)), i };   // own draws first (near), then big tiles (near) before small
+    }
+    std::sort(item, item + count, [](const Item& a, const Item& b) { return a.key < b.key || (a.key == b.key && a.from < b.from); });
+    for (int i = 0; i < count; ++i) {
+        const int f = item[i].from;
+        nodes[i] = src[f]; g_node_tile[i] = tile[f]; g_node_group[i] = group[f];
+        nodes[i].level = tile[f].layer * 4 + (tile[f].boosted == 2 ? 2 : 0) + (tile[f].coarse ? 1 : 0);
+    }
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SceneRender::Get().terrain_quadtree_renderer_.UploadLodNodes(dev, cp, nodes, count, cam[0], cam[2]);
+    SDL_EndGPUCopyPass(cp);
+}
+
 void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const Vec3& eye, int count) {
     SceneRender& sr = SceneRender::Get();
     if (count <= 0) return;
@@ -692,7 +728,52 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
         { md::GroundLiveFogParams fp; InstallFog(fp); pass.SetOnePassFog(fp); }
         pass.SetOnePassWhite(Live().white);
-        if (Tiles()) {   // one draw per node: its tile is a uniform
+        static int frame = 0;
+        const bool report = ++frame % 100 == 0;
+        int draws = 0;
+        if (Tiles() && g_merged) {   // one instanced draw per tile class; live and steep nodes one each, by biome group
+            g.gg1 = g.gg; g.gg1.biome_count = 1;
+            const Uint32 idx = (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3;
+            // the first draw goes through the renderer: it binds the patch index buffer and draws node 0 alone
+            auto own_group = [&](int i) { const int k = g_node_group[i]; const bool ok = g.groups[k].biome_count >= 1 && g.groups[k].biome_count <= 4; return ok && (g_node_tile[i].live || g_node_tile[i].cliff) ? k : -1; };
+            int bound_prog = -1;
+            bool index_bound = false;
+            auto draw = [&](int at, int n) {
+                if (!index_bound) { sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, n); index_bound = true; }   // at == 0
+                else SDL_DrawGPUIndexedPrimitives(rp, idx, (Uint32)n, 0, 0, (Uint32)at);
+                ++draws;
+            };
+            for (int i = 0; i < count;) {
+                const int k = own_group(i);
+                if (k < 0) {
+                    int j = i + 1;
+                    while (j < count && own_group(j) < 0 && g_node_tile[j].cls == g_node_tile[i].cls) ++j;
+                    const TileClass& t = g_tc[g_node_tile[i].cls];
+                    SDL_BindGPUGraphicsPipeline(rp, g.tile_merge.SDLPipeline()); bound_prog = 0;
+                    pass.OnePassBind(rp, cmd, g.gf, g.gg1, g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr, t.albedo, t.normal, false);
+                    draw(i, j - i);
+                    i = j;
+                    continue;
+                }
+                const bool live = g_node_tile[i].live;
+                const int prog = live ? 101 + k : 1 + k;
+                const TileClass& t = g_tc[g_node_tile[i].cls];
+                if (live) {
+                    if (prog != bound_prog) {
+                        SDL_BindGPUGraphicsPipeline(rp, g.install[g.groups[k].biome_count - 1].SDLPipeline());
+                        pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr);
+                    }
+                } else {
+                    SDL_BindGPUGraphicsPipeline(rp, g.tile_cliff[g.groups[k].biome_count - 1].SDLPipeline());
+                    pass.OnePassBind(rp, cmd, g.gf, g.groups[k], g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr, t.albedo, t.normal, true);
+                    const float u[4] = { g_nodes[i].origin_x, g_nodes[i].origin_z, g_nodes[i].size, (float)t.side };
+                    pass.OnePassTile(cmd, u, g_node_tile[i].layer, (float)g_node_tile[i].boosted, g_node_tile[i].coarse ? 1.f : 0.f);
+                }
+                bound_prog = prog;
+                draw(i, 1);
+                ++i;
+            }
+        } else if (Tiles()) {   // one draw per node: its tile is a uniform
             int k = 0, first = 0, bound_cls = -1, bound_prog = -1;   // program: 0 = the tile alone, 1 + group = a steep node of that group
             g.gg1 = g.gg; g.gg1.biome_count = 1;
             const Uint32 idx = (Uint32)sr.terrain_quadtree_renderer_.LodTrianglesPerNode() * 3;
@@ -724,6 +805,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
                 if (i == 0) sr.terrain_quadtree_renderer_.DrawBatchedLod(rp, cmd, 1);
                 else SDL_DrawGPUIndexedPrimitives(rp, idx, 1, 0, 0, (Uint32)i);
             }
+            draws = count;
+        }
+        if (Tiles()) {
+            if (report) fprintf(stderr, "[onepass] ground draws: nodes %d draws %d merge %d\n", count, draws, g_merged ? 1 : 0);
             return;
         }
         int first = 0;
@@ -752,7 +837,7 @@ void PrintSettings(int rung) {
     static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight) + " merge=" + std::to_string(live.merge);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -795,6 +880,7 @@ bool Set(const char* key, float v) {
     else if (!strcmp(key, "wfog")) s.wfog = v != 0.f;
     else if (!strcmp(key, "wfogtest")) s.wfog_test = v;
     else if (!strcmp(key, "hublight")) s.hublight = v != 0.f;
+    else if (!strcmp(key, "merge")) s.merge = v != 0.f;
     else if (!strcmp(key, "hubvlight")) s.hubvlight = v != 0.f ? 1 : 0;
     else if (!strcmp(key, "white")) s.white = v;
     else if (!strcmp(key, "scale") && v >= 0.5f && v <= 1.f) s.scale = v;
@@ -886,6 +972,7 @@ void HubLight(SDL_GPUDevice* dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* c
         for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
         amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
         md::GroundLiveFogParams fp{}; InstallFog(fp); pass.SetOnePassFog(fp);
+        pass.SetOnePassWhite(Live().white);
         const std::vector<uint8_t>* block = pass.OnePassHubVertex(g.gf, g.dw, g.dh, sun, col, amb, vp);
         if (block) {
             SDL_GPUTextureSamplerBinding tb[4];
@@ -1024,6 +1111,8 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
             g_nodes = lod;
             mark(3);
             if (Tiles() && rung >= 11 && g.install_state == 1) timed(0, [&] { UpdateTiles(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_); });
+            g_merged = Live().merge && Tiles() && rung >= 11 && g.install_state == 1 && !CountMode() && g.tile_merge.SDLPipeline() != nullptr;
+            if (g_merged) timed(0, [&] { OrderMerged(dev.SDLDevice(), cmd, lod, nodes, sr.granite_abs_cam_); });
             mark(4);
             if (FogVolume() && g.fogvol_tex && g.install_state == 1) {   // F1: the fog volume of this view, before the scene pass
                 md::GroundLiveFogParams fp; InstallFog(fp); md::GroundLiveDriver::Get().Pass().SetOnePassFog(fp);
@@ -1236,7 +1325,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     if (Expo() && g.color) ExposureMeasure(dev.SDLDevice(), g.color, g.dw, g.dh);
     SDL_WaitForGPUSwapchain(dev.SDLDevice(), _wnd::ptr());   // the pacing wait comes before the next frame's input is read
     mark(8);
-    if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8]);
+    if (cpulog) fprintf(stderr, "[cpu] begin %.2f terrain %.2f stream %.2f nodes %.2f tiles %.2f rest %.2f swapchain %.2f record %.2f submit %.2f merge %d\n", mark_ms[0], mark_ms[1], mark_ms[2], mark_ms[3], mark_ms[4], mark_ms[5], mark_ms[6], mark_ms[7], mark_ms[8], g_merged ? 1 : 0);
 }
 
 }   // namespace onepass

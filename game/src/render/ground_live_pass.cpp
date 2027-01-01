@@ -315,7 +315,8 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (!path.empty()) return path.c_str();
     std::string defs = "#define GW_ONEPASS\n#define DX11\n";
     if (install_light) defs += "#define GW_ONEPASS_LIGHT\n";
-    if (kind == 1 || kind == 3) defs += "#define OWN_TILE\n";
+    if (kind == 1 || kind == 3 || kind == 16) defs += "#define OWN_TILE\n";
+    if (kind == 16) defs += "#define OWN_MERGE\n";   // the tile program of merged draws: the uniform block of kind 1
     if (kind == 3) defs += "#define OWN_CLIFFLIVE\n";
     if (kind == 2 || kind == 4) defs += "#define OWN_BAKE\n";
     if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
@@ -324,10 +325,10 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 7 || kind == 8) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
     if (kind == 9 || kind == 10) defs += kind == 9 ? "#define GW_SKIN\n" : "#define GW_HAIR\n";   // NPC body / hair
     if (kind == 11 || kind == 12) defs += kind == 11 ? "#define GW_HUB\n" : "#define GW_HUB\n#define GW_HUBCUT\n";   // buildings and feature objects
-    if (kind >= 13) defs = kind == 13 ? "#define DX11\n#define E3_VS\n#define HUB_VS\n" : kind == 14 ? "#define DX11\n#define HUB_FS\n" : "#define DX11\n#define HUB_FS\n#define HUB_CUT\n";   // the same, lit per vertex
+    if (kind >= 13 && kind <= 15) defs = kind == 13 ? "#define DX11\n#define E3_VS\n#define HUB_VS\n" : kind == 14 ? "#define DX11\n#define HUB_FS\n" : "#define DX11\n#define HUB_FS\n#define HUB_CUT\n";   // the same, lit per vertex
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
-    const bool vs_kind = kind == 7 || kind == 8 || kind >= 13, vertex = kind == 7 || kind == 13;
-    const bool own = (kind != 0 && kind < 6) || (kind < 9 && install_light && own_material && !own_glue_.empty());
+    const bool vs_kind = kind == 7 || kind == 8 || (kind >= 13 && kind <= 15), vertex = kind == 7 || kind == 13;
+    const bool own = (kind != 0 && kind < 6) || kind == 16 || (kind < 9 && install_light && own_material && !own_glue_.empty());
     for (int b = 1; b < biomes; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";   // one BLEND per biome after the first, as Init does
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
@@ -366,6 +367,7 @@ const std::vector<uint8_t>* GroundLivePass::OnePassHubVertex(const GroundLiveFra
     SetIn(vv, "gw_sun", sun, 4); SetIn(vv, "gw_sunCol", sun_col, 4); SetIn(vv, "gw_ambCol", amb, 4); SetIn(vv, "gw_camWsOne", cam, 4);
     const char* rows[4] = { "md_vp0", "md_vp1", "md_vp2", "md_vp3" };
     for (int r = 0; r < 4; ++r) SetIn(vv, rows[r], vp + 4 * r, 4);
+    { const float white[4] = { one_white_, 0.f, 0.f, 0.f }; SetIn(vv, "gw_white", white, 4); SetIn(pv, "gw_white", white, 4); }
     SetOneFog(pv);   // md_exposure
     return &vv.ub;
 }

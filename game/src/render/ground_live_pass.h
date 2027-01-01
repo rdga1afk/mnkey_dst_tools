@@ -145,7 +145,7 @@ private:
         unsigned ub_size = 0;
     };
     SDL_GPUSampler* aniso_ = nullptr; SDL_GPUSampler* tile_aniso_ = nullptr; SDL_GPUSampler* tile_clamp_ = nullptr;   // the tile bake; a draw test
-    GroundLiveFogParams one_fog_; void SetOneFog(Variant& v); SDL_GPUTexture* one_fogvol_ = nullptr; Variant one_[35]; std::string one_glue_, own_glue_, fogvol_glue_, vlight_glue_, one_path_[35]; std::vector<std::string> one_deps_; std::vector<uint32_t> npc_spv_[2]; float one_white_ = 0.f;
+    GroundLiveFogParams one_fog_; void SetOneFog(Variant& v); SDL_GPUTexture* one_fogvol_ = nullptr; Variant one_[36]; std::string one_glue_, own_glue_, fogvol_glue_, vlight_glue_, one_path_[36]; std::vector<std::string> one_deps_; std::vector<uint32_t> npc_spv_[2]; float one_white_ = 0.f;
     SDL_GPUDevice* dev_ = nullptr; SDL_GPUShader* vs_ = nullptr; Variant var_[4]; Variant far_;
     SDL_GPUSampler* nearest_ = nullptr; SDL_GPUSampler* linear_ = nullptr; SDL_GPUSampler* biased_[2] = {};
     struct Set { SDL_GPUTexture* t[3] = {}; SDL_GPUTexture *ds = nullptr, *lit = nullptr, *rgb = nullptr, *aux = nullptr; int w = 0, h = 0; bool Empty() const { return !t[0]; } };

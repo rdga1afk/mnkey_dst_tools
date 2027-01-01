@@ -31,6 +31,11 @@ layout(location=6) flat out uint vDbg;   // debug view (md.set_debug_view): the 
 layout(location=5) flat out uint vSlot;   // ground live pass: the biome-list slot of the node (nodeB.z = fine + 2 * slot)
 #endif
 
+#ifdef TS_TILE   // one-pass merged ground draws: the node's tile goes to the pixel program (nodeB.x = layer * 4 + boosted * 2 + coarse, written by onepass.cpp)
+layout(location=7) flat out vec4 vTile;        // origin x, origin z, size
+layout(location=8) flat out vec4 vTileLayer;   // layer, boost, coarse
+#endif
+
 #ifndef TS_LOD_NORM
 #define TS_LOD_NORM 1
 #endif
@@ -179,6 +184,11 @@ void main() {
         else if (dm == 4) c = uint(gMode) + 1u;                                                     // vertex source: fine window / world lattice / bilinear
         vDbg = c;
     }
+#endif
+#ifdef TS_TILE
+    const int tile = int(nodeB.x + 0.5);
+    vTile      = vec4(origin, gSpacing * float(cells), 0.0);
+    vTileLayer = vec4(float(tile >> 2), (tile & 2) != 0 ? 2.0 : 1.0, float(tile & 1), 0.0);
 #endif
     vDist     = length(u.cam_pos_pad.xyz - posWS);
     gl_Position = u.vp * vec4(posWS, 1.0);
