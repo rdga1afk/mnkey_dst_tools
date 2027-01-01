@@ -162,7 +162,7 @@ float WeatherFogTest() { return Live().wfog ? Live().wfog_test : -1.f; }
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
         {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
-        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"} };
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"}, {"MD_ONEPASS_MERGE", "1"}, {"MD_ONEPASS_HUBLIGHT", "1"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
@@ -834,7 +834,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT", "MD_ONEPASS_MERGE" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
         + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight) + " merge=" + std::to_string(live.merge);

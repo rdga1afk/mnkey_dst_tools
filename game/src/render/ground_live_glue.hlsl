@@ -198,21 +198,21 @@ void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float3 vNormal : T
 #ifdef GW_HUBCUT
     if (tex2D(md_nrm, uv).a < clamp(vLayer - 2.0, 0.0, 1.0)) discard;   // prop_cut.frag: the layer carries 2 + threshold
 #endif
-    float3 c;
+    float4 t;
     if (vLayer > 1.5) {
-        float4 t = tex2D(md_custom, uv);
+        t = tex2D(md_custom, uv);
 #ifndef GW_HUBCUT
         if (md_alphaTest > 0.5 && vLayer > 2.5 && t.a < 0.5) discard;
 #endif
-        c = t.rgb;
-    } else if (vLayer > 0.5) c = md_veg.Sample(md_vegS, float3(uv, 0.0)).rgb;
-    else c = md_rock.Sample(md_rockS, float3(uv, 0.0)).rgb;
+    } else if (vLayer > 0.5) t = md_veg.Sample(md_vegS, float3(uv, 0.0));
+    else t = md_rock.Sample(md_rockS, float3(uv, 0.0));
+    float3 c = t.rgb;
     float3 posU = float3((vWorld.x - gw_originM.x) * gw_originM.w, vWorld.y * gw_originM.w, (vWorld.z - gw_originM.y) * gw_originM.w);
     float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
     GBuffer buffer;
     INITIALISE_OUTPUT(buffer);
     writeAlbedo(buffer, c, fragCoord.xy);
-    writeGloss(buffer, 0.0);
+    writeGloss(buffer, t.a);   // objects.hlsl: gloss = diffuse alpha
     writeNormal(buffer, normalize(vNormal));
     writeDepth(buffer, length(posU - camU) / farClip);
     gwColour = gwShade(fragCoord, posU, vWorld, buffer);
