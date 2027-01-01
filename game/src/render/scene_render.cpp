@@ -181,26 +181,11 @@ void SceneRender::Init() {
     // N/N chunks ready" below) rather than removed, so future startup-time
     // regressions are visible without re-instrumenting.
     auto _t0 = std::chrono::steady_clock::now();
-    int  _splash_inner_step = 0;
     auto _mark = [&](const char* label) {
         double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - _t0).count();
         fprintf(stdout, "[STARTUP-TIMING] %-28s %8.1fms\n", label, ms);
         md::load::Step(label);
-        // This function alone is ~85-90% of total startup wall-clock
-        // (game_init.cpp's _gmark reserves the outer 12% for everything
-        // else) -- its own checkpoints below drive the splash bar through
-        // the remaining share. kInnerSteps == number of _mark(...) calls
-        // in this function (BiomeRegistry load .. "Init() total" below).
-        if (SplashScreen::Get().IsReady()) {
-            constexpr int   kInnerSteps = 12;
-            constexpr float kOuterShare = 0.12f;
-            ++_splash_inner_step;
-            float frac = kOuterShare + (1.f - kOuterShare) *
-                         (float)_splash_inner_step / (float)kInnerSteps;
-            SplashScreen::Get().SetProgress(frac);
-            SplashScreen::Get().Present();
-        }
     };
 
     // Sync zone_ox/oz from the saved world state so the terrain loads the correct
@@ -344,7 +329,7 @@ void SceneRender::Init() {
         for (int cz = 0; cz < TNKN; ++cz)
             for (int cx = 0; cx < TNKN; ++cx) {
                 upload_chunk(cx, cz, {cx, cz});
-                md::load::Step("terrain chunks");
+                md::load::Part("terrain chunks", cz * TNKN + cx + 1, TNKN * TNKN);
                 if (terrain_chunks[cz][cx].loaded) ++loaded_count;
             }
         _mark("81-chunk build+upload loop");

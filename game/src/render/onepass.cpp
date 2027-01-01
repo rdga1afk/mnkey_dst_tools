@@ -1,4 +1,5 @@
 #include "ground_live_hdr.h"
+#include "../load_hook.h"
 #include "onepass.h"
 #include "onepass_expo.h"
 #include "cmaa2_pass.h"
@@ -1088,6 +1089,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
         // two frames in flight here (coordinator 8251429316; the engine sets 1 for the chain): with one, CPU and GPU run in series. MD_ONEPASS_FIF=1 for comparison.
         SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), getenv("MD_ONEPASS_FIF") ? (Uint32)atoi(getenv("MD_ONEPASS_FIF")) : 2u);
         InitPipelines(dev.SDLDevice());
+        md::load::Step("onepass pipelines");
         InitNoise(dev.SDLDevice(), cmd);
         HubSpike::SetInstanced(true);
         HubSpike::SetOcclusion(false);
@@ -1120,8 +1122,8 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
         && md::npcskin::InitOnePass(md::GroundLiveDriver::Get().Pass(), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()));
     if (npc_on) timed(3, [&] { npc_on = npcs->prepare(npcs->user, cmd); });
     mark(2);
-    if (!g.ground_tried) LoadGround(abs_cam.pos.x, abs_cam.pos.z);
-    if (rung >= 10) InstallReady(dev.SDLDevice(), abs_cam);
+    if (!g.ground_tried) { LoadGround(abs_cam.pos.x, abs_cam.pos.z); md::load::Step("onepass ground"); }
+    if (rung >= 10) { InstallReady(dev.SDLDevice(), abs_cam); md::load::Step("onepass ground program"); }
 
     int nodes = 0;
     if (rung >= 2 && g.ground) {

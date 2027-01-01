@@ -30,7 +30,6 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     // BEFORE SceneRender::Init). Permanent diagnostic, same rationale as
     // scene_render.cpp's _mark.
     auto _gt0 = std::chrono::steady_clock::now();
-    int  _splash_step = 0;
     auto _gmark = [&](const char* label) {
         double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - _gt0).count();
@@ -48,15 +47,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
         // share so the bar doesn't rocket to "done" before the real work
         // (scene_render.cpp's OWN _mark checkpoints, driving the rest of
         // the range) even starts.
-        md::load::Tick(label);
-        constexpr int   kOuterSteps = 8;
-        constexpr float kOuterShare = 0.12f;
-        if (SplashScreen::Get().IsReady() && _splash_step < kOuterSteps) {
-            ++_splash_step;
-            SplashScreen::Get().SetProgress(
-                kOuterShare * (float)_splash_step / (float)kOuterSteps);
-            SplashScreen::Get().Present();
-        }
+        md::load::Step(label);
     };
     MdConfig::Get().Load(md::DevFile("data/md_config.txt").c_str());  // VBfA pattern: runtime thread/physics config
     md::RegisterCoreComponents();  // editor Inspector reflection (WorldTransform, ...)
@@ -113,7 +104,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     SplashScreen::Get().Init(md::GpuDevice::Get().SDLDevice());
     SplashScreen::Get().Present();
     SDL_ShowWindow(_wnd::ptr());
-    if (!g_no_dialogs) md::load::Begin();
+    if (!g_no_dialogs) md::load::Begin(true);
     window_set_vsync(0);  // mailbox (supported on ANV); vsync FIFO has tearing bug on Intel
     // LoadFromCfg BEFORE Init() -- Init() reads cfg_worker_override_ to size
     // the worker pool. Was implemented but never wired up (dead code path);
@@ -183,7 +174,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     if (md::GpuDevice::Get().IsReady()) {
         SceneRender::Get().Init();
         _gmark("SceneRender::Init (see [STARTUP-TIMING] breakdown above)");
-        SplashScreen::Get().Shutdown();
+        if (!md::load::g_active) SplashScreen::Get().Shutdown();   // an interactive start keeps the screen until the first picture
     }
 
     camera.pos    = { 0.0f, 30.0f, 30.0f };

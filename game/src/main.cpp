@@ -106,7 +106,7 @@ int main(int argc, char** argv)
     md::exitlog::Install();
     const char* exit_reason = "quit event";   // the loop condition; Esc names itself below
     long frames = 0;
-    md::load::Tick("game ready");
+    md::load::Step("game ready");
     md::load::DropInput();
     while (!input_should_quit())
     {
