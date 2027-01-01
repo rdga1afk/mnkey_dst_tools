@@ -4,6 +4,7 @@
 #include "game_common.h"
 #include "slice_game.h"
 #include "exit_log.h"
+#include "load_tick.h"
 #include <monkey_dust/io/data_files.h>
 #include <cstdio>
 
@@ -105,6 +106,8 @@ int main(int argc, char** argv)
     md::exitlog::Install();
     const char* exit_reason = "quit event";   // the loop condition; Esc names itself below
     long frames = 0;
+    md::load::Tick("game ready");
+    md::load::DropInput();
     while (!input_should_quit())
     {
         // Software frame cap — prevents GPU/CPU spinning even if vsync is delayed.
@@ -320,6 +323,7 @@ int main(int argc, char** argv)
         RenderDocHook_EndFrame();
         FS_END("RenderTotal");
         md::exitlog::Frame(++frames);
+        if (frames == 1) md::load::End();
         if (fps_log) {
             const double t = (double)SDL_GetTicksNS() * 1e-9;
             if (fps_t0 == 0) { fps_t0 = fps_last = t; }

@@ -1,5 +1,6 @@
 #include "kenshi_hlsl.h"
 #include <glslang/Public/ShaderLang.h>
+#include "../load_hook.h"
 #include "spirv_combine.h"
 #include <spirv-tools/optimizer.hpp>
 #include <spirv-tools/libspirv.hpp>
@@ -182,6 +183,7 @@ static void ValidateModule(Compiled& out) {
 }
 
 bool Compile(const std::string& glue, const std::vector<std::string>& dep_files, char stage, Compiled& out) {
+    md::load::Step("shader programs");
     auto t0 = std::chrono::steady_clock::now();
     uint64_t h = 1469598103934665603ull;
     h = Fnv(h, glue); h = Fnv(h, kFlags); h = Fnv(h, Version()); h = Fnv(h, std::string(1, stage)); if (SpvOptOn()) h = Fnv(h, "spv-perf-passes");

@@ -1,5 +1,6 @@
 #include <monkey_dust/io/data_files.h>
 #include "game_common.h"
+#include "load_tick.h"
 #include "render/first_run_dialog.h"
 #include "render/town_buildings.h"
 #include "render/town_foliage.h"
@@ -47,6 +48,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
         // share so the bar doesn't rocket to "done" before the real work
         // (scene_render.cpp's OWN _mark checkpoints, driving the rest of
         // the range) even starts.
+        md::load::Tick(label);
         constexpr int   kOuterSteps = 8;
         constexpr float kOuterShare = 0.12f;
         if (SplashScreen::Get().IsReady() && _splash_step < kOuterSteps) {
@@ -111,6 +113,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     SplashScreen::Get().Init(md::GpuDevice::Get().SDLDevice());
     SplashScreen::Get().Present();
     SDL_ShowWindow(_wnd::ptr());
+    if (!g_no_dialogs) md::load::Begin();
     window_set_vsync(0);  // mailbox (supported on ANV); vsync FIFO has tearing bug on Intel
     // LoadFromCfg BEFORE Init() -- Init() reads cfg_worker_override_ to size
     // the worker pool. Was implemented but never wired up (dead code path);
