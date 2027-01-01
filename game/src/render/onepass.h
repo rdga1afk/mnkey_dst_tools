@@ -6,6 +6,7 @@
 // 11 = 10 lit by the install's main light.
 struct MdCamera;
 struct SDL_GPUCommandBuffer;
+struct SDL_GPURenderPass;
 namespace md::npcskin { struct Frame; }
 
 namespace onepass {
@@ -15,9 +16,12 @@ void CountAcquire(bool got);
 // MD_WAIT_SWAPCHAIN=1 (default off): the normal path waits for a swapchain image instead of running a frame without one
 bool WaitSwapchain();
 // the NPCs of the normal path: prepare uploads their bones and visible lists into cmd (outside a pass), fill describes the draws
-struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&); };
+// ui_prepare / ui_draw (key "ui"): the chain's overlays (world map, camera button, ImGui) on the finished frame; prepare outside a pass, draw at the end of
+// the last pass on the swapchain, full size, no depth
+struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&);
+    void (*ui_prepare)(void*, SDL_GPUCommandBuffer*); void (*ui_draw)(void*, SDL_GPUCommandBuffer*, SDL_GPURenderPass*); };
 void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr, float now_s = 0.f);
-// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1)
+// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1), "ui"
 bool Set(const char* key, float value);
 bool AdaptedLogLum(float& out);   // R14 arm B: log of the adapted luminance kept on the CPU; false when that arm is off
 void ReportSettings();   // prints the "[onepass] settings:" line with the values in use now

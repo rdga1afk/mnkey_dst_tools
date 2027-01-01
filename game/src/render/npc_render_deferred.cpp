@@ -173,16 +173,21 @@ void NpcRender::DrawFullResUi(FrameCtx& fc, float now_s, MdEntity player_entity,
     cb.BeginColorPass(cpd);
     SDL_GPURenderPass* rp = cb.SDLPass();
     if (rp) {
-        if (md::RenderPassGraph::Get().IsEnabled("draw_hud"))
-            DrawScreenOverlays(fc, now_s, player_entity, cam_x, cam_z, cam_az, rp);
-#if defined(MONKEY_DUST_EDITOR)
-        ImDrawData* dd = ImGui::GetDrawData();
-        if (dd && dd->CmdListsCount > 0)
-            ImGui_ImplSDLGPU3_RenderDrawData(dd, fc.cmd, rp);
-#endif
+        DrawUiInPass(fc, now_s, player_entity, cam_x, cam_z, cam_az, rp);
         SDL_EndGPURenderPass(rp);
     }
     GpuPopDebugGroup(fc.cmd);
+}
+
+void NpcRender::DrawUiInPass(FrameCtx& fc, float now_s, MdEntity player_entity, float& cam_x, float& cam_z, float cam_az, SDL_GPURenderPass* rp)
+{
+    if (md::RenderPassGraph::Get().IsEnabled("draw_hud"))
+        DrawScreenOverlays(fc, now_s, player_entity, cam_x, cam_z, cam_az, rp);
+#if defined(MONKEY_DUST_EDITOR)
+    ImDrawData* dd = ImGui::GetDrawData();
+    if (dd && dd->CmdListsCount > 0)
+        ImGui_ImplSDLGPU3_RenderDrawData(dd, fc.cmd, rp);
+#endif
 }
 
 void NpcRender::DrawDeferredPasses(FrameCtx& fc, const MdCamera& cam)
@@ -222,7 +227,7 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                             float logic_accum) {
     g_frame_dt_s = dt;
     if (onepass::Enabled()) {   // DE-395: the measuring one-pass renderer (MD_ONEPASS=1, default off)
-        struct Npcs { NpcRender* self; const MdCamera* cam; float now_s, dt, accum; MdEntity player; float x, z; } n{ this, &cam, now_s, dt, logic_accum, player_entity, cam_x, cam_z };
+        struct Npcs { NpcRender* self; const MdCamera* cam; float now_s, dt, accum; MdEntity player; float x, z; float *px, *pz; float az; } n{ this, &cam, now_s, dt, logic_accum, player_entity, cam_x, cam_z, &cam_x, &cam_z, cam_az };
         const onepass::NpcHook hook{ &n,
             [](void* u, SDL_GPUCommandBuffer* cmd) {
                 Npcs& n = *static_cast<Npcs*>(u); NpcRender& r = *n.self;
@@ -232,7 +237,20 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                 r.CullNpcs(fc, *n.cam);   // not CullAndPrepass: that goes on to draw the old renderer's ground
                 return true;
             },
-            [](void* u, md::npcskin::Frame& f) { static_cast<Npcs*>(u)->self->FillSkinInstances(f); } };
+            [](void* u, md::npcskin::Frame& f) { static_cast<Npcs*>(u)->self->FillSkinInstances(f); },
+            [](void*, SDL_GPUCommandBuffer* cmd) {
+#if defined(MONKEY_DUST_EDITOR)
+                ImDrawData* dd = ImGui::GetDrawData();
+                if (dd && dd->CmdListsCount > 0) ImGui_ImplSDLGPU3_PrepareDrawData(dd, cmd);
+#else
+                (void)cmd;
+#endif
+            },
+            [](void* u, SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* rp) {
+                Npcs& n = *static_cast<Npcs*>(u);
+                FrameCtx fc{}; fc.cmd = cmd;
+                n.self->DrawUiInPass(fc, n.now_s, n.player, *n.px, *n.pz, n.az, rp);
+            } };
         onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height(), &hook, now_s);
         return;
     }
