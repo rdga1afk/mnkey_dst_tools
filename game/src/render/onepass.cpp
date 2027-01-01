@@ -55,7 +55,7 @@ struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], til
 
 struct State {
     SDL_GPUTexture* small_aa = nullptr;   // scale < 1: the scene target after FXAA, what the upscale reads
-    GpuPipeline terrain, hub, hub_cut, sky, skydome, copy, prepass, count, fxaa;
+    GpuPipeline terrain, hub, hub_cut, sky, skydome, wfog_sky, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
@@ -94,8 +94,18 @@ bool Expo();   // live key "expo"
 struct LumSlot { SDL_GPUTransferBuffer* tb = nullptr; SDL_GPUFence* fence = nullptr; float exposure = 0.f, dt = 0.f; };
 struct Exposure : md::OnepassExposure { LumSlot slot[3]; int next = 0; };
 Exposure g_expo;
+float WeatherFogTest();   // -1: key "wfog" off; 0: the weather's own; > 0: the test distance (below, with the switches)
 void InstallFog(md::GroundLiveFogParams& fp) {
     md_onepass_install_fog(fp);
+    const float wtest = WeatherFogTest();
+    if (wtest >= 0.f) {   // the weather fog (key "wfog"): the values the exe gives its fog programs (weather.h); "wfogtest" > 0: a Sand stream at that distance instead
+        float amount = 0.f, distance = 0.f, rgb[3] = {};
+        if (wtest > 0.f) { amount = 1.f; distance = wtest; rgb[0] = 0.914f; rgb[1] = 0.796f; rgb[2] = 0.620f; }   // record colour #e9cb9e
+        else if (!SkyClouds::WeatherFogNow(amount, distance, rgb)) amount = 0.f;
+        for (int i = 0; i < 3; ++i) fp.weather_colour[i] = rgb[i];
+        fp.weather_colour[3] = amount; fp.weather_density = distance > 0.f ? 1.f / distance : 1.f;
+        fp.sky_colour_w = md::KenshiSkySettings().GetMainLight(LightSystem::Get().current_hours).w;
+    }
     if (Hdr()) fp.exposure = 1.f;
     else if (Expo()) { if (g_expo.used > 0.f) fp.exposure = g_expo.used; else g_expo.used = fp.exposure; }   // one value for every draw of the frame; the first frames keep the fixed one
 }
@@ -135,21 +145,22 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER") };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f };
     }();
     return s;
 }
+float WeatherFogTest() { return Live().wfog ? Live().wfog_test : -1.f; }
 
 // MD_ONEPASS_FULL=1: the whole agreed set (coordinator 8258414705). A variable already set wins, so one step is turned off by its own: =0 (MD_ONEPASS_OWNDEF= for fog volume and exposure, MD_ONEPASS_FIF=1).
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
         {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
-        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"} };
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
@@ -462,6 +473,8 @@ void InitPipelines(SDL_GPUDevice* dev) {
         GpuPipeline::Desc d = s;
         d.vert_path = "shaders/onepass_skydome.vert"; d.frag_path = "shaders/sky_kenshi.frag"; d.frag_samplers = 1; d.frag_uniform_bufs = 1;
         if (!g.skydome.Create(d)) fprintf(stderr, "[onepass] ERROR sky dome pipeline\n");
+        d.frag_path = "shaders/onepass_wfog.frag"; d.frag_samplers = 0; d.raster.blend_enable = true; d.color_rgb_only = true;
+        if (!g.wfog_sky.Create(d)) fprintf(stderr, "[onepass] ERROR weather fog sky pipeline\n");
     }
     s.raster.depth_test = false; s.frag_path = "shaders/onepass_copy.frag"; s.frag_samplers = 1;
     if (!g.copy.Create(s)) fprintf(stderr, "[onepass] ERROR copy pipeline\n");
@@ -732,10 +745,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -775,6 +788,8 @@ bool Set(const char* key, float v) {
     else if (!strcmp(key, "rocks") && v >= 0.f && v <= 1.f) s.rocks = (int)v;
     else if (!strcmp(key, "npc")) s.npc = v != 0.f;
     else if (!strcmp(key, "water")) s.water = v != 0.f;
+    else if (!strcmp(key, "wfog")) s.wfog = v != 0.f;
+    else if (!strcmp(key, "wfogtest")) s.wfog_test = v;
     else if (!strcmp(key, "scale") && v >= 0.5f && v <= 1.f) s.scale = v;
     else return false;
     return true;
@@ -819,6 +834,15 @@ void DrawInstallSky(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const MdCa
     const SceneRender& sr = SceneRender::Get();
     SkyClouds::SetCameraWorld((float)sr.zone_ox * CHUNK_SIZE + cam.pos.x - sr.tnoff_x, (float)sr.zone_oz * CHUNK_SIZE + cam.pos.z - sr.tnoff_z);
     SkyClouds::Draw(pv, cam, hours, true, fp.exposure);
+    if (Live().wfog && fp.weather_colour[3] > 0.f) {   // the weather part of the fog reaches the sky too: the install curve at the far clip
+        const float x = std::min(std::max(g.gf.far_clip * fp.weather_density, 0.f), 1.f);
+        const float curve = x < 0.5f ? 2.f * x * x : -2.f * (x - 1.f) * (x - 1.f) + 1.f;
+        const float k = fp.sky_colour_w * fp.exposure;
+        const float c[4] = { fp.weather_colour[0] * k, fp.weather_colour[1] * k, fp.weather_colour[2] * k, curve * fp.weather_colour[3] };
+        pv.BindPipeline(&g.wfog_sky);
+        pv.PushFragmentUniforms(0, c, sizeof(c));
+        pv.Draw(3, 1, 0, 0);
+    }
 }
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {

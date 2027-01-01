@@ -111,6 +111,12 @@ void SetWeatherOverride(bool on, float cloud_offset, float darkness, float wetne
 float OverrideWetness() { return gov.on ? gov.wetness : 0.f; }
 double ClockHours() { return gw.minutes / 60.0; }
 float WeatherHaze() { return (!gov.on && gw.ok) ? gw.world.Out().haze : 0.f; }
+bool WeatherFogNow(float& amount, float& distance, float rgb[3]) {
+    if (gov.on || !gw.ok) return false;
+    const md::weather::WeatherFog& f = gw.world.Out().fog;
+    amount = f.amount; distance = f.distance; rgb[0] = f.colour.x; rgb[1] = f.colour.y; rgb[2] = f.colour.z;
+    return true;
+}
 void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha, float gain) {
     if (!getenv("MD_SKY_INSTALL")) return;
     if (!g.tried) Init();
@@ -142,5 +148,5 @@ void Draw(GpuPassView& pv, const MdCamera& cam, float hours, bool keep_alpha, fl
 }
 }
 #else
-namespace SkyClouds { float WeatherHaze() { return 0.f; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float, bool, float) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
+namespace SkyClouds { float WeatherHaze() { return 0.f; } bool WeatherFogNow(float&, float&, float*) { return false; } double ClockHours() { return 0.0; } void Draw(GpuPassView&, const MdCamera&, float, bool, float) {} void SetClock(double) {} void SetCameraWorld(float, float) {} void SetWeatherOverride(bool, float, float, float) {} float OverrideWetness() { return 0.f; } }
 #endif

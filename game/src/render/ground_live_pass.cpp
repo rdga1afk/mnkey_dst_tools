@@ -350,6 +350,8 @@ void GroundLivePass::SetOneFog(Variant& v) {
     SetIn(v, "md_uInnerRadius", &inner, 1); SetIn(v, "md_uExposure", &expo, 1); SetIn(v, "md_uKrESun", &kresun, 1); SetIn(v, "md_uKr4PI", &kr4pi, 1); SetIn(v, "md_uKm4PI", &km4pi, 1);
     SetIn(v, "md_uScale", &scale, 1); SetIn(v, "md_uScaleDepth", &sdepth, 1); SetIn(v, "md_uScaleOverScaleDepth", &sosd, 1); SetIn(v, "md_uSkydomeRadius", &dome, 1); SetIn(v, "md_horizonClouds", one_fog_.horizon, 4);
     SetIn(v, "md_exposure", &one_fog_.exposure, 1);
+    const float sunc[4] = { 0.f, 0.f, 0.f, one_fog_.sky_colour_w };
+    SetIn(v, "md_fogColour", one_fog_.weather_colour, 4); SetIn(v, "md_fogDensity", &one_fog_.weather_density, 1); SetIn(v, "md_sunColour", sunc, 4);
     }
 
 // DE-395 R15: constants and the sixteen samplers of the grass variant; the caller rebinds s0..s2 (interior clip, sprite) per run

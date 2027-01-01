@@ -72,6 +72,7 @@ struct GroundLiveFogParams {
     float fog_near = 0.f, fog_far = 0.f;            // pFogParams.y / .z
     float horizon[4] = { 0.f, 0.f, 0.f, 0.f };      // horizonClouds
     float exposure = 1.f;
+    float weather_colour[4] = { 0.f, 0.f, 0.f, 0.f }, weather_density = 0.f, sky_colour_w = 0.f;   // fogColour (a = amount), fogDensity, sunColour.w (one pass)
 };
 struct GrassVsValues { const float* view_proj; float time; };   // E3: what the blade vertex program needs besides the light
 

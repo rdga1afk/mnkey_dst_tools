@@ -16,6 +16,8 @@ void SetWeatherOverride(bool on, float cloud_offset, float darkness, float wetne
 float OverrideWetness();
 // The heat haze of the zone's current weather (record "heat haze" x strength, SkyOutput.haze); 0 without the weather data or with the override on.
 float WeatherHaze();
+// The weather fog at the camera (SkyOutput.fog: amount 0..1, distance in units, colour); false without weather data or with the override on.
+bool WeatherFogNow(float& amount, float& distance, float rgb[3]);
 // The game clock set by SetClock, in hours since day 0 (the heat haze's gameTime).
 double ClockHours();
 }
