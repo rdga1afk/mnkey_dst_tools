@@ -56,6 +56,7 @@ struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], til
 
 struct State {
     SDL_GPUTexture* small_aa = nullptr;   // scale < 1: the scene target after FXAA, what the upscale reads
+    GpuPipeline hub_lit, hub_lit_cut, hub_vl, hub_vl_cut; int hub_lit_state = 0, hub_vl_state = 0; GpuPipeline::Desc hub_desc;
     GpuPipeline terrain, hub, hub_cut, sky, skydome, wfog_sky, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
@@ -146,12 +147,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; bool hublight; int hubvlight; float white; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f, Flag("MD_ONEPASS_HUBLIGHT"), 1, 0.f };
     }();
     return s;
 }
@@ -456,6 +457,7 @@ void InitPipelines(SDL_GPUDevice* dev) {
     h.raster.depth_test = true; h.raster.depth_write = true; h.raster.cull_back = false;
     h.has_depth_target = true;
     h.vert_uniform_bufs = 1; h.frag_uniform_bufs = 1; h.frag_samplers = 3;
+    g.hub_desc = h;
     if (!g.hub.Create(h)) fprintf(stderr, "[onepass] ERROR building pipeline\n");
     {   // R13: cut-outs (MD_ONEPASS_ALPHA=1); without it every building part is solid
         GpuPipeline::Desc hc = h;
@@ -689,6 +691,7 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
         }
         md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
         { md::GroundLiveFogParams fp; InstallFog(fp); pass.SetOnePassFog(fp); }
+        pass.SetOnePassWhite(Live().white);
         if (Tiles()) {   // one draw per node: its tile is a uniform
             int k = 0, first = 0, bound_cls = -1, bound_prog = -1;   // program: 0 = the tile alone, 1 + group = a steep node of that group
             g.gg1 = g.gg; g.gg1.biome_count = 1;
@@ -746,10 +749,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -791,6 +794,9 @@ bool Set(const char* key, float v) {
     else if (!strcmp(key, "water")) s.water = v != 0.f;
     else if (!strcmp(key, "wfog")) s.wfog = v != 0.f;
     else if (!strcmp(key, "wfogtest")) s.wfog_test = v;
+    else if (!strcmp(key, "hublight")) s.hublight = v != 0.f;
+    else if (!strcmp(key, "hubvlight")) s.hubvlight = v != 0.f ? 1 : 0;
+    else if (!strcmp(key, "white")) s.white = v;
     else if (!strcmp(key, "scale") && v >= 0.5f && v <= 1.f) s.scale = v;
     else return false;
     return true;
@@ -844,6 +850,71 @@ void DrawInstallSky(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const MdCa
         pv.PushFragmentUniforms(0, c, sizeof(c));
         pv.Draw(3, 1, 0, 0);
     }
+}
+
+// key "hublight": buildings and feature objects take the ground's light, fog volume and exposure; off: their own flat light. "hubvlight" (default): per vertex
+// (onepass_grass_vlight.hlsl HUB_VS); 0: per pixel (ground_live_glue.hlsl GW_HUB), +2 ms in the town at scale 0.67
+void HubLight(SDL_GPUDevice* dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp) {
+    md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
+    const bool want = Live().hublight && !CountMode() && !Hdr() && Rung() >= 11 && g.install_state == 1 && md_onepass_install_light(g.gl);
+    if (want && g.hub_lit_state == 0) {
+        bool ok = true;
+        for (int k = 0; k < 2 && ok; ++k) {
+            const char* spv = pass.OnePassShader(1, true, 11 + k);
+            GpuPipeline::Desc h = g.hub_desc;
+            h.frag_path = k == 0 ? "onepass_hub_lit" : "onepass_hub_lit_cut"; h.frag_spv_path = spv; h.frag_samplers = md::GroundLivePass::kTileSamplers; h.frag_uniform_bufs = 1;
+            ok = spv && (k == 0 ? g.hub_lit : g.hub_lit_cut).Create(h);
+        }
+        g.hub_lit_state = ok ? 1 : -1;
+        if (!ok) fprintf(stderr, "[onepass] ERROR lit building pipelines\n");
+    }
+    if (want && Live().hubvlight && g.hub_vl_state == 0) {   // lit per vertex
+        const char* vs = pass.OnePassShader(1, true, 13);
+        bool ok = vs != nullptr;
+        for (int k = 0; k < 2 && ok; ++k) {
+            const char* spv = pass.OnePassShader(1, true, 14 + k);
+            GpuPipeline::Desc h = g.hub_desc;
+            h.vert_path = "onepass_hub_vl"; h.vert_spv_path = vs; h.vert_samplers = 4;
+            h.frag_path = k == 0 ? "onepass_hub_vl_px" : "onepass_hub_vl_cut"; h.frag_spv_path = spv; h.frag_samplers = k == 0 ? 3 : 4; h.frag_uniform_bufs = 1;
+            ok = spv && (k == 0 ? g.hub_vl : g.hub_vl_cut).Create(h);
+        }
+        g.hub_vl_state = ok ? 1 : -1;
+        if (!ok) fprintf(stderr, "[onepass] ERROR per-vertex building pipelines\n");
+    }
+    if (want && Live().hubvlight && g.hub_vl_state == 1) {
+        float sun[4], col[4], amb[4];
+        for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
+        amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
+        md::GroundLiveFogParams fp{}; InstallFog(fp); pass.SetOnePassFog(fp);
+        const std::vector<uint8_t>* block = pass.OnePassHubVertex(g.gf, g.dw, g.dh, sun, col, amb, vp);
+        if (block) {
+            SDL_GPUTextureSamplerBinding tb[4];
+            pass.OnePassNpcLight(tb, g.gf, g.gl);
+            SDL_BindGPUVertexSamplers(rp, 0, tb, 4);
+            pass.OnePassHubPixel(cmd, AlphaTest() ? 1.f : 0.f);
+            HubSpike::SetOverride(&g.hub_vl, AlphaTest() ? &g.hub_vl_cut : nullptr, block->data(), (uint32_t)(block->size() - 16));
+            return;
+        }
+    }
+    const bool on = want && g.hub_lit_state == 1;
+    HubSpike::SetOverride(on ? &g.hub_lit : &g.hub, AlphaTest() ? (on ? &g.hub_lit_cut : &g.hub_cut) : nullptr);
+    if (!on) return;
+    float sun[4], col[4], amb[4];
+    for (int i = 0; i < 4; ++i) { sun[i] = i < 3 ? g.gl.sun_dir[i] : 0.f; col[i] = g.gl.sun_colour[i]; }
+    amb[0] = g.gl.env_w; amb[1] = g.gl.ambient_w; amb[2] = g.gl.world_extent; amb[3] = 0.f;
+    md::GroundLiveFogParams fp{}; InstallFog(fp); pass.SetOnePassFog(fp);
+    const float alpha = AlphaTest() ? 1.f : 0.f, white[4] = { Live().white, 0.f, 0.f, 0.f };
+    SDL_GPUTextureSamplerBinding tb[md::GroundLivePass::kTileSamplers];
+    for (auto& t : tb) t = { g.gf.interior, g.linear };
+    pass.OnePassNpcLight(tb + 12, g.gf, g.gl);
+    SDL_BindGPUFragmentSamplers(rp, 3, tb + 3, md::GroundLivePass::kTileSamplers - 3);   // 0..2 (and 3 for cut-outs) are the draws' own
+    for (int kind = 11; kind <= 12; ++kind) {
+        pass.OnePassNpcUniforms(kind, g.gf, g.dw, g.dh, sun, col, amb);
+        pass.OnePassNpcSet(kind, "md_alphaTest", &alpha, 1); pass.OnePassNpcSet(kind, "gw_white", white, 4);
+    }
+    pass.OnePassNpcPush(cmd, 11);   // both programs declare the same block
+    static bool said = false;
+    if (!said) { said = true; fprintf(stderr, "[onepass] hub light: exposure %.4f fog near %.0f far %.0f weather amount %.2f farClip %.0f\n", fp.exposure, fp.fog_near, fp.fog_far, fp.weather_colour[3], g.gf.far_clip); }
 }
 
 void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const float cam[3]) {
@@ -1054,6 +1125,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
             if (CountMode()) return;
             const int rocks = Live().rocks;
             HubSpike::SetTerrainInGbuf(true);   // TERRAIN-mode rocks have no ground program here yet (docs/FAILED_APPROACHES.md): not drawn
+            HubLight(dev.SDLDevice(), rp, cmd, mat4_ptr(vp));
             timed(2, [&] { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
             if (rocks) timed(2, [&] { TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
         };

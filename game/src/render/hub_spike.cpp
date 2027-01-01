@@ -1,4 +1,5 @@
 #include <monkey_dust/render/gpu_device.h>
+#include <monkey_dust/render/gpu_pass_view.h>
 #include <deque>
 #include <cstdlib>
 #include <thread>
@@ -463,6 +464,7 @@ void HubSpike::Draw(
                 if (!begun) { const bool cut_ovr = override_ && override_cut_ && b.cut;
                     b.r.BeginInstanced(rp, cmd, cut_ovr ? *override_cut_ : override_ ? *override_ : variant_ == 1 ? pipe_flat : variant_ == 2 ? pipe_depth : variant_ == 3 ? pipe_depth_alpha : pipe, b.inst, vp16, sun32, override_ != nullptr || variant_ == 0 || variant_ == 3, !override_ && variant_ == 0);
                     if (cut_ovr) { const SDL_GPUTextureSamplerBinding nb = { b.cut->SDLTexture(), b.cut->SDLSampler() }; SDL_BindGPUFragmentSamplers(rp, 3, &nb, 1); }
+                    if (override_ && override_vs_) GpuPassView::FromRaw(rp, cmd).PushVertexUniforms(0, override_vs_, override_vs_size_);
                     begun = true; }
                 if (run_count > 0 && run_first + run_count == tl.first) run_count += tl.count; else { emit(); run_first = tl.first; run_count = tl.count; }
             }

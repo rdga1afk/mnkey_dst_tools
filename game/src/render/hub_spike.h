@@ -41,7 +41,7 @@ public:
     // instanced-path fragment variants (cost decomposition): 0 full, 1 constant colour, 2 depth only (colour mask 0, no discard), 3 depth only with the texture alpha cut-out
     static void SetVariant(int v) { variant_ = v; }
     static bool Instanced() { return instanced_; }
-    static void SetOverride(GpuPipeline* p, GpuPipeline* cut = nullptr) { override_ = p; override_cut_ = cut; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push); cut: the one for cut-out batches (4th sampler: the normal map)
+    static void SetOverride(GpuPipeline* p, GpuPipeline* cut = nullptr, const void* vs_block = nullptr, uint32_t vs_size = 0) { override_ = p; override_cut_ = cut; override_vs_ = vs_block; override_vs_size_ = vs_size; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push); cut: the one for cut-out batches (4th sampler: the normal map)
     static void SetTerrainInGbuf(bool on) { terrain_in_gbuf_ = on; }   // set by the frame each frame: while on, Draw skips the terrain batches (DrawGbuf draws them)
     void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);
     static void SetOcclusion(bool on) { occlusion_ = on; }   // cull spheres hidden behind the depth of a frame kLatency frames ago (HzbPass), default on (owner 17.10, #119)
@@ -71,6 +71,7 @@ private:
     static inline int variant_ = 0;
     static inline GpuPipeline* override_ = nullptr;
     static inline GpuPipeline* override_cut_ = nullptr;
+    static inline const void* override_vs_ = nullptr; static inline uint32_t override_vs_size_ = 0;   // a wider vertex block for the override, pushed over the draw's own
     void BuildTiles(Batch& b);
     Batch batches_[MAX_BATCHES];
     int batch_count_ = 0;

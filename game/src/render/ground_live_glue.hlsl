@@ -99,11 +99,13 @@ float4 gwTex_ambientMap(float2 uv) { return tex2D(gwAmbientMap, uv); }
 
 #ifdef GW_ONEPASS   // vertex inputs = tools/shaders/terrain_quadtree_batched_lod.vert; light, fog and tonemap = tools/shaders/onepass_common.glsl
 uniform float4 gw_camWsOne;   // camera position in metres
+uniform float4 gw_white;      // x > 0: the light test's albedo
 uniform float4 gw_originM, gw_sun, gw_sunCol, gw_ambCol;   // gw_originM as in the engine branch; gw_sun.xyz: to the sun
 // posU: the surface in the original's units, posM: in metres
 float4 gwShade(float4 fragCoord, float3 posU, float3 posM, GBuffer buffer)
 {
 #ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
+    if (gw_white.x > 0.0) { buffer.buf0.rgb = gw_white.xxx; gwGlossValue = 0.0; writeNormal(buffer, float3(0.0, 1.0, 0.0)); }   // test: one albedo (gw_white.x), up normal
     gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
 #if defined(GW_SKIN) || defined(GW_HAIR)   // character.hlsl keeps a second value beside the normal
     gwT1 = buffer.buf1;
@@ -182,6 +184,39 @@ void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float2 texCoord : 
     gwNpc(fragCoord, worldPos, buffer, gwColour);
 }
 #endif
+#elif defined(GW_HUB)   // buildings and feature objects of the one pass: their own textures and cut-outs (onepass_hub.frag / _cut.frag), the ground's light, fog volume and exposure
+Texture2DArray md_rock : register(t0); SamplerState md_rockS : register(s0);
+Texture2DArray md_veg : register(t1); SamplerState md_vegS : register(s1);
+sampler2D md_custom : register(s2);
+#ifdef GW_HUBCUT
+sampler2D md_nrm : register(s3);
+#endif
+uniform float md_alphaTest;
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float3 vNormal : TEXCOORD0, [[vk::location(1)]] float2 uv : TEXCOORD1, [[vk::location(2)]] float vLayer : TEXCOORD2,
+          [[vk::location(3)]] float3 vWorld : TEXCOORD3, out float4 gwColour : SV_Target0)
+{
+#ifdef GW_HUBCUT
+    if (tex2D(md_nrm, uv).a < clamp(vLayer - 2.0, 0.0, 1.0)) discard;   // prop_cut.frag: the layer carries 2 + threshold
+#endif
+    float3 c;
+    if (vLayer > 1.5) {
+        float4 t = tex2D(md_custom, uv);
+#ifndef GW_HUBCUT
+        if (md_alphaTest > 0.5 && vLayer > 2.5 && t.a < 0.5) discard;
+#endif
+        c = t.rgb;
+    } else if (vLayer > 0.5) c = md_veg.Sample(md_vegS, float3(uv, 0.0)).rgb;
+    else c = md_rock.Sample(md_rockS, float3(uv, 0.0)).rgb;
+    float3 posU = float3((vWorld.x - gw_originM.x) * gw_originM.w, vWorld.y * gw_originM.w, (vWorld.z - gw_originM.y) * gw_originM.w);
+    float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
+    GBuffer buffer;
+    INITIALISE_OUTPUT(buffer);
+    writeAlbedo(buffer, c, fragCoord.xy);
+    writeGloss(buffer, 0.0);
+    writeNormal(buffer, normalize(vNormal));
+    writeDepth(buffer, length(posU - camU) / farClip);
+    gwColour = gwShade(fragCoord, posU, vWorld, buffer);
+}
 #elif defined(GW_GRASS)
 uniform float md_threshold; uniform float3 md_cameraPos; uniform float md_waterHeightRel; uniform float md_wetness;
 sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2);

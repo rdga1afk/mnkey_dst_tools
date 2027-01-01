@@ -322,20 +322,22 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 5) defs = "#define DX11\n";
     if (kind == 6) defs += "#define GW_GRASS\n";   // install_light is set by the caller
     if (kind == 7 || kind == 8) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
-    if (kind >= 9) defs += kind == 9 ? "#define GW_SKIN\n" : "#define GW_HAIR\n";   // NPC body / hair
+    if (kind == 9 || kind == 10) defs += kind == 9 ? "#define GW_SKIN\n" : "#define GW_HAIR\n";   // NPC body / hair
+    if (kind == 11 || kind == 12) defs += kind == 11 ? "#define GW_HUB\n" : "#define GW_HUB\n#define GW_HUBCUT\n";   // buildings and feature objects
+    if (kind >= 13) defs = kind == 13 ? "#define DX11\n#define E3_VS\n#define HUB_VS\n" : kind == 14 ? "#define DX11\n#define HUB_FS\n" : "#define DX11\n#define HUB_FS\n#define HUB_CUT\n";   // the same, lit per vertex
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
-    const bool vs_kind = kind == 7 || kind == 8;
+    const bool vs_kind = kind == 7 || kind == 8 || kind >= 13, vertex = kind == 7 || kind == 13;
     const bool own = (kind != 0 && kind < 6) || (kind < 9 && install_light && own_material && !own_glue_.empty());
     for (int b = 1; b < biomes; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";   // one BLEND per biome after the first, as Init does
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
-    if (!hlsl::Compile(defs + (vs_kind ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, kind == 7 ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
+    if (!hlsl::Compile(defs + (vs_kind ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, vertex ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) { fprintf(stderr, "[WARN] ground live: one-pass program %d: no uniform block (%zu words)\n", kind, fc.spv.size()); return nullptr; }
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
     for (const auto& u : mem) v.mem.push_back({ u.name, { u.offset, u.array_stride } });
     hlsl::RegisterForPipeline(fc);
-    if (kind >= 9) npc_spv_[kind - 9] = fc.spv;
+    if (kind == 9 || kind == 10) npc_spv_[kind - 9] = fc.spv;
     path = fc.cache_path;
     return path.c_str();
 }
@@ -355,6 +357,25 @@ void GroundLivePass::SetOneFog(Variant& v) {
     }
 
 // DE-395 R15: constants and the sixteen samplers of the grass variant; the caller rebinds s0..s2 (interior clip, sprite) per run
+const std::vector<uint8_t>* GroundLivePass::OnePassHubVertex(const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const float vp[16]) {
+    Variant& vv = one_[32]; Variant& pv = one_[33];   // kinds 13 / 14; kind 15 (cut-outs) declares the same pixel block
+    if (vv.ub.empty() || pv.ub.empty()) return nullptr;
+    const float vpt[4] = { (float)w, (float)h, 1.f / (float)w, 1.f / (float)h }, origin[4] = { 14745.6f, 14745.6f, 0.f, 10.f }, dn = 50.f;
+    const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f };
+    SetIn(vv, "viewport", vpt, 4); SetIn(vv, "gw_originM", origin, 4); SetIn(vv, "farClip", &f.far_clip, 1); SetIn(vv, "md_fogVolDn", &dn, 1);
+    SetIn(vv, "gw_sun", sun, 4); SetIn(vv, "gw_sunCol", sun_col, 4); SetIn(vv, "gw_ambCol", amb, 4); SetIn(vv, "gw_camWsOne", cam, 4);
+    const char* rows[4] = { "md_vp0", "md_vp1", "md_vp2", "md_vp3" };
+    for (int r = 0; r < 4; ++r) SetIn(vv, rows[r], vp + 4 * r, 4);
+    SetOneFog(pv);   // md_exposure
+    return &vv.ub;
+}
+void GroundLivePass::OnePassHubPixel(SDL_GPUCommandBuffer* cmd, float alpha_test) {
+    Variant& pv = one_[33];
+    if (pv.ub.empty()) return;
+    SetIn(pv, "md_alphaTest", &alpha_test, 1);
+    SDL_PushGPUFragmentUniformData(cmd, 0, pv.ub.data(), pv.ub_size);
+}
+
 void GroundLivePass::OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4], const GroundLiveLightParams& light, const GrassVsValues* vs_values) {
     Variant& v = one_[25];
     if (v.ub.empty()) return;
@@ -437,6 +458,7 @@ void GroundLivePass::OnePassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cm
     SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
     const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
     SetOneFog(v);
+    { const float white[4] = { one_white_, 0.f, 0.f, 0.f }; SetIn(v, "gw_white", white, 4); }
     const bool vol_material = !tiled && light && one_fogvol_;   // the install material program reads the fog volume at s15
     if ((tiled || vol_material) && !tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         sc.address_mode_u = sc.address_mode_v = sc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sc.max_lod = 16; tile_clamp_ = SDL_CreateGPUSampler(dev_, &sc); }
