@@ -34,6 +34,10 @@ inline void Event(const SDL_Event& e) {
                      : e.type == SDL_EVENT_WINDOW_DESTROYED ? "window destroyed" : e.type == SDL_EVENT_TERMINATING ? "terminating"
                      : (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) ? (e.key.repeat ? "Esc key (repeat)" : "Esc key") : nullptr;
     if (what) fprintf(stderr, "[exit] event: %s at %.2f s after SDL start (event time %.2f s, window %u)\n", what, SDL_GetTicks() / 1000.0, e.common.timestamp / 1e9, e.window.windowID);
+    if (what && e.type == SDL_EVENT_KEY_DOWN) {   // where the key came from: a real keyboard has a device id and a platform scancode
+        const char* dev = SDL_GetKeyboardNameForID(e.key.which);
+        fprintf(stderr, "[exit] key: device %u (%s), raw %u, mod 0x%x\n", e.key.which, dev ? dev : "?", e.key.raw, e.key.mod);
+    }
 }
 
 inline void Frame(long n) {
