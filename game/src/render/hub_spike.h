@@ -43,9 +43,7 @@ public:
     static bool Instanced() { return instanced_; }
     static void SetOverride(GpuPipeline* p, GpuPipeline* cut = nullptr) { override_ = p; override_cut_ = cut; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push); cut: the one for cut-out batches (4th sampler: the normal map)
     static void SetTerrainInGbuf(bool on) { terrain_in_gbuf_ = on; }   // set by the frame each frame: while on, Draw skips the terrain batches (DrawGbuf draws them)
-    uint64_t TerrainSlots(float cam_x, float cam_z) const;   // the ground slots (bit per slot) of the TERRAIN-mode instances in range
-    void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16, GpuPipeline* own = nullptr, uint64_t slot_mask = ~0ull);
-    // own: draw with this pipeline instead of the G-buffer one (DE-395: the one-pass ground program on the mesh); only instances whose ground slot has its bit in slot_mask
+    void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);
     static void SetOcclusion(bool on) { occlusion_ = on; }   // cull spheres hidden behind the depth of a frame kLatency frames ago (HzbPass), default on (owner 17.10, #119)
     static bool Occlusion() { return occlusion_; }
     // MD_HZB_ALL / md.set_hzb_all: keep culling from the depth map while the camera moves (the sphere grows by `infl` x the move since the map), default off

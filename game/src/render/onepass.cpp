@@ -50,7 +50,7 @@ namespace {
 struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], tile2[4]; };
 
 struct State {
-    GpuPipeline rock[4], terrain, hub, hub_cut, sky, skydome, copy, prepass, count, fxaa;
+    GpuPipeline terrain, hub, hub_cut, sky, skydome, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
     float tile[4] = { 1.f, 1.f, 1.f, 1.f }, slope_tile[2] = { 1.f, 1.f };
@@ -584,12 +584,6 @@ bool InstallReady(SDL_GPUDevice* dev, const MdCamera& abs_cam) {
                 GpuPipeline::Desc lv = t;
                 lv.frag_spv_path = lspv;
                 ok = ok && lspv && g.install[n - 1].Create(lv);
-                GpuPipeline::Desc rk = lv;   // rocks=2: the same ground program on a TERRAIN-mode rock (object vertices, its own normal)
-                rk.vert_path = "shaders/feature_gbuf.vert"; rk.vert_samplers = 0; rk.vert_uniform_bufs = 1;
-                rk.layout.count = 4; rk.layout.stride = 36;
-                rk.layout.attribs[0] = { 0, 0, GpuAttribFmt::F3 }; rk.layout.attribs[1] = { 1, 12, GpuAttribFmt::F3 };
-                rk.layout.attribs[2] = { 2, 24, GpuAttribFmt::F2 }; rk.layout.attribs[3] = { 3, 32, GpuAttribFmt::F1 };
-                if (ok && !g.rock[n - 1].Create(rk)) fprintf(stderr, "[onepass] ERROR rock pipeline %d\n", n);
                 t.frag_path = "onepass_tile_ground"; t.frag_samplers = md::GroundLivePass::kTileSamplers; t.frag_uniform_bufs = 2;
                 if (n == 1) ok = g.tile_draw[0].Create(t);
                 if (CliffLive()) {
@@ -648,30 +642,6 @@ void GroupNodes(SDL_GPUDevice* dev, md::TerrainLodNode* nodes, int n, const floa
             g.group_slot[g.ngroups] = slot; g.group_count[g.ngroups] = j - i; ++g.ngroups;
         } else g.group_count[31] += j - i;
         i = j;
-    }
-}
-
-// DE-395: TERRAIN-mode rocks (Feature_Terrain in the game: the biome's ground layers, no textures of their own) with the ground program of the near nodes:
-// object vertices and the rock's own normal in place of the terrain's; the biome list is that of the rock's place (GroundSlotAt), as in the chain's resolve.
-void DrawGroundRocks(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* vp, const MdCamera& cam) {
-    SceneRender& sr = SceneRender::Get();
-    if (g.install_state != 1) return;
-    const LightSystem& ls = LightSystem::Get();
-    const float sun[4] = { -ls.sun_dir.x, -ls.sun_dir.y, -ls.sun_dir.z, 0.f }, col[4] = { ls.sun_color.x, ls.sun_color.y, ls.sun_color.z, 0.f }, amb[4] = { ls.ambient_color.x, ls.ambient_color.y, ls.ambient_color.z, 0.f };
-    const bool lit = Rung() >= 11 && md_onepass_install_light(g.gl);
-    md::GroundLivePass& pass = md::GroundLiveDriver::Get().Pass();
-    const uint64_t present = TownFoliage::Get().TerrainSlots(cam.pos.x, cam.pos.z);
-    if (!present) return;
-    uint64_t taken = 0;
-    for (int k = 0; k <= g.ngroups; ++k) {   // one round per biome list of this frame, then the rest with the camera's list
-        const md::GroundLiveGroup& grp = k < g.ngroups ? g.groups[k] : g.gg;
-        const uint64_t mask = k < g.ngroups ? 1ull << (g.group_slot[k] & 63) : ~taken;
-        taken |= mask;
-        if (!(mask & present)) continue;
-        if (grp.biome_count < 1 || grp.biome_count > 4 || !g.rock[grp.biome_count - 1].SDLPipeline()) continue;
-        SDL_BindGPUGraphicsPipeline(rp, g.rock[grp.biome_count - 1].SDLPipeline());
-        pass.OnePassBind(rp, cmd, g.gf, grp, g.dw, g.dh, sun, col, amb, lit ? &g.gl : nullptr);
-        TownFoliage::Get().DrawGbuf(rp, cmd, vp, cam.pos.x, cam.pos.z, sr.terrain_frustum_planes_, &g.rock[grp.biome_count - 1], mask);
     }
 }
 
@@ -797,7 +767,7 @@ bool Set(const char* key, float v) {
         s.expo = v != 0.f;
     }
     else if (!strcmp(key, "sky") && v >= 0.f && v <= 2.f) s.sky = (int)v;
-    else if (!strcmp(key, "rocks") && v >= 0.f && v <= 2.f) s.rocks = (int)v;
+    else if (!strcmp(key, "rocks") && v >= 0.f && v <= 1.f) s.rocks = (int)v;
     else return false;
     return true;
 }
@@ -1036,10 +1006,9 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         auto buildings = [&]() {
             if (CountMode()) return;
             const int rocks = Live().rocks;
-            HubSpike::SetTerrainInGbuf(true);   // the TERRAIN-mode rocks are drawn by DrawGroundRocks (rocks=2), never with their empty texture
+            HubSpike::SetTerrainInGbuf(true);   // TERRAIN-mode rocks have no ground program here yet (docs/FAILED_APPROACHES.md): not drawn
             TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_);
             if (rocks) TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_);
-            if (rocks >= 2) DrawGroundRocks(rp, cmd, mat4_ptr(vp), abs_cam);
         };
         if (rung >= 3) buildings();
         static const bool grass_first = !getenv("MD_ONEPASS_GRASSLAST");   // blades before the ground, which early depth then skips under them (MD_ONEPASS_GRASSLAST: the other order)
