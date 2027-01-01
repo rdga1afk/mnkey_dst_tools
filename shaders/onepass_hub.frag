@@ -19,7 +19,7 @@ void main() {
     if (rung >= 5) {
         if (vLayer > 1.5) {
             vec4 t = texture(tex_custom, vUV);
-            if (u.sun_col.w > 0.5 && vLayer > 2.5 && t.a < 0.5) discard;
+            if (u.sun_col.w > 0.5 && vLayer > 2.5 && vLayer < 3.5 && t.a < 0.5) discard;   // 4 and up: triplanar map features, no cut-out
             c = t.rgb;
         } else if (vLayer > 0.5) c = texture(tex_veg, vec3(vUV, 0.0)).rgb;
         else c = texture(tex_rock, vec3(vUV, 0.0)).rgb;

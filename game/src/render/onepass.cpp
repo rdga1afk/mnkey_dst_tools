@@ -163,7 +163,7 @@ float WeatherFogTest() { return Live().wfog ? Live().wfog_test : -1.f; }
 void ApplyFullSet() {
     static const char* set[][2] = { {"MD_ONEPASS", "1"}, {"MD_ONEPASS_RUNG", "11"}, {"MD_ONEPASS_TILES", "1"}, {"MD_ONEPASS_TILECAPS", "850,260,70,30,4"}, {"MD_ONEPASS_TILEDENS", "0.9"},
         {"MD_ONEPASS_BUDGET", "0.15"}, {"MD_ONEPASS_NEARLIVE", "30"}, {"MD_ONEPASS_OWNDEF", "OWN_FOGVOL"}, {"MD_ONEPASS_ALPHA", "1"}, {"MD_ONEPASS_GRASS", "1"}, {"MD_ONEPASS_GRASSVLIGHT", "1"}, {"MD_ONEPASS_FIF", "2"},
-        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"}, {"MD_ONEPASS_MERGE", "1"}, {"MD_ONEPASS_HUBLIGHT", "1"}, {"MD_ONEPASS_WFOG", "1"}, {"MD_ONEPASS_UI", "1"} };
+        {"MD_ONEPASS_EXPO", "1"}, {"MD_ONEPASS_AA", "fxaa"}, {"MD_ONEPASS_SKY", "2"}, {"MD_ONEPASS_ROCKS", "1"}, {"MD_ONEPASS_NPC", "1"}, {"MD_ONEPASS_WATER", "1"}, {"MD_ONEPASS_MERGE", "1"}, {"MD_ONEPASS_HUBLIGHT", "1"}, {"MD_ONEPASS_WFOG", "1"}, {"MD_ONEPASS_UI", "1"}, {"MD_ONEPASS_FEATURES", "1"} };
     if (Flag("MD_ONEPASS_FULL")) for (const auto& v : set) setenv(v[0], v[1], 0);
 }
 
