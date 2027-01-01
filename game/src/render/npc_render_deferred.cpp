@@ -221,7 +221,21 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                             float cam_az,
                             float logic_accum) {
     g_frame_dt_s = dt;
-    if (onepass::Enabled()) { onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height()); return; }   // DE-395: the measuring one-pass renderer (MD_ONEPASS=1, default off)
+    if (onepass::Enabled()) {   // DE-395: the measuring one-pass renderer (MD_ONEPASS=1, default off)
+        struct Npcs { NpcRender* self; const MdCamera* cam; float now_s, dt, accum; MdEntity player; float x, z; } n{ this, &cam, now_s, dt, logic_accum, player_entity, cam_x, cam_z };
+        const onepass::NpcHook hook{ &n,
+            [](void* u, SDL_GPUCommandBuffer* cmd) {
+                Npcs& n = *static_cast<Npcs*>(u); NpcRender& r = *n.self;
+                if (!r.init || !r.skin_live_ || r.index_count <= 0 || !r.vbuf.SDLBuffer() || !r.ibuf.SDLBuffer() || !r.vis_buf.SDLBuffer()) return false;
+                FrameCtx fc{}; fc.cmd = cmd;
+                r.UploadAndSkin(fc, *n.cam, n.now_s, n.dt, n.accum, n.player, n.x, n.z);
+                r.CullAndPrepass(fc, *n.cam);
+                return true;
+            },
+            [](void* u, md::npcskin::Frame& f) { static_cast<Npcs*>(u)->self->FillSkinInstances(f); } };
+        onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height(), &hook);
+        return;
+    }
     if (md::HeatHazePass::Wanted()) md::HeatHazePass::Get().Tick(SkyClouds::WeatherHaze(), -LightSystem::Get().sun_dir.y, SkyClouds::ClockHours());   // DE-338: once per frame, before the first UpscaleActive(); sunDirection.y = to the sun
     if (DynResActive()) {   // #182: linear speed (m/s) and turn rate (deg/s) of the camera, two thresholds (move / stand), N frames down and M frames up
         static Vec3 pp_{}, pt_{}; static bool have_ = false;

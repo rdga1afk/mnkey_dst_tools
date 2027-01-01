@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 
+namespace md { class GroundLivePass; struct GroundLiveFrame; struct GroundLiveLightParams; }
+
 namespace md::npcskin {
 
 constexpr int kMaxHeadGroups = 8;
@@ -49,6 +51,10 @@ struct HairSpec {
 int RegisterHair(const HairSpec& spec);   // group id 0.. or -1 (no room); equal specs give the same id
 int HairGroupCount();
 void Record(const Frame& f);
+// The one-pass renderer: the same draws inside its open pass (colour + D32, depth test LESS), lit by the programs of GroundLivePass (kinds 9 / 10).
+struct OnePass { GroundLivePass* pass; const GroundLiveFrame* gf; const GroundLiveLightParams* light; float sun[4], sun_col[4], amb[4], shift[3]; };
+bool InitOnePass(GroundLivePass& pass, SDL_GPUTextureFormat colour);
+void DrawOnePass(SDL_GPURenderPass* rp, const Frame& f, const OnePass& o);
 void Shutdown();
 
 }  // namespace md::npcskin

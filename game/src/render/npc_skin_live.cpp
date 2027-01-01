@@ -1,6 +1,7 @@
 #include "npc_skin_live.h"
 #include "kenshi_hlsl.h"
 #include "npc_skin_glue.h"
+#include "ground_live_pass.h"
 #include "npc_hair_mesh.h"
 #include "spirv_combine.h"
 #include <monkey_dust/render/gpu_sampler_texture.h>
@@ -32,6 +33,7 @@ struct State {
     GpuTexture tex[13];   // the Character material's units s0..s12: install files or the material's defaults
     SDL_GPUSampler* diffuse_smp_head = nullptr;
     bool ready = false;
+    SDL_GPUShader* one_fs[2] = {}; SDL_GPUGraphicsPipeline* one_pipe[2] = {};   // one-pass: body, hair
 };
 State S;
 
@@ -72,6 +74,15 @@ struct Ub {
 };
 
 }  // namespace
+
+// the vertex stream of both renderers' pipelines
+static void VertexInput(SDL_GPUVertexBufferDescription& vb, SDL_GPUVertexAttribute (&va)[7]) {
+    vb = {}; vb.slot = 0; vb.pitch = kStride; vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    const struct { uint32_t loc; SDL_GPUVertexElementFormat f; uint32_t off; } at[7] = {
+        { 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }, { 2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12 }, { 5, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 24 }, { 8, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4, 32 },
+        { 9, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 36 }, { 11, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 56 }, { 12, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 72 } };
+    for (int i = 0; i < 7; ++i) { va[i] = {}; va[i].location = at[i].loc; va[i].buffer_slot = 0; va[i].format = at[i].f; va[i].offset = at[i].off; }
+}
 
 bool Init(SDL_GPUDevice* dev, const std::string& kd) {
     if (S.ready) return true;
@@ -118,12 +129,7 @@ bool Init(SDL_GPUDevice* dev, const std::string& kd) {
     S.diffuse_smp = SDL_CreateGPUSampler(dev, &sci);
     if (!S.diffuse_smp) return false;
 
-    SDL_GPUVertexBufferDescription vb = {}; vb.slot = 0; vb.pitch = kStride; vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-    SDL_GPUVertexAttribute va[7] = {};
-    const struct { uint32_t loc; SDL_GPUVertexElementFormat f; uint32_t off; } at[7] = {
-        { 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }, { 2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12 }, { 5, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 24 }, { 8, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4, 32 },
-        { 9, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 36 }, { 11, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 56 }, { 12, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 72 } };
-    for (int i = 0; i < 7; ++i) { va[i].location = at[i].loc; va[i].buffer_slot = 0; va[i].format = at[i].f; va[i].offset = at[i].off; }
+    SDL_GPUVertexBufferDescription vb; SDL_GPUVertexAttribute va[7]; VertexInput(vb, va);
     SDL_GPUColorTargetDescription ct[3] = {};
     ct[0].format = ct[1].format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM; ct[2].format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
     SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = S.vs.sh; gi.fragment_shader = S.fs.sh; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
@@ -187,6 +193,76 @@ static void LoadHead(State::Head& h) {
     if (!h.usable) for (auto& t : h.t) t.Shutdown();
 }
 
+// the draws of both renderers; o = the one-pass renderer's programs, else the chain's (G-buffer, depth test against the terrain in the program)
+static void Draws(SDL_GPURenderPass* rp, const Frame& f, Ub& vu, Ub& fu, const OnePass* o, const float far1, const float tol) {
+    SDL_GPUBuffer* st[5] = { f.storage[0], f.storage[1], f.storage[2], f.storage[3], f.storage[4] }; SDL_BindGPUVertexStorageBuffers(rp, 0, st, 5);
+    SDL_BindGPUGraphicsPipeline(rp, o ? S.one_pipe[0] : S.pipe);
+    for (int grp = 0; grp < 2 + S.n_heads; ++grp) {
+        const bool fem = GroupFemale(grp);
+        State::Head* hd = grp >= 2 ? &S.heads[grp - 2] : nullptr;
+        if (hd && !hd->loaded) LoadHead(*hd);
+        if (hd && !hd->usable) hd = nullptr;   // missing file: the body set's default head
+        SDL_GPUBuffer* gv = fem ? f.fem_vbo : f.vbo; SDL_GPUBuffer* gi = fem ? f.fem_ibo : f.ibo;
+        uint32_t cnt[2], bas[2];
+        if (grp == 0) { cnt[0] = f.n01; cnt[1] = f.n2; bas[0] = 0; bas[1] = f.t2_base; }
+        else if (grp == 1) { cnt[0] = f.fem_n01; cnt[1] = f.fem_n2; bas[0] = f.fem_base01; bas[1] = f.fem_base2; }
+        else { for (int t = 0; t < 2; ++t) { cnt[t] = f.xg_n[grp - 2][t]; bas[t] = f.xg_base[grp - 2][t]; } }
+        if (!(cnt[0] + cnt[1]) || !gv || !gi || (fem && !S.fem_ok)) continue;
+        GpuTexture* tx = fem ? S.texf : S.tex;
+        SDL_GPUBufferBinding vb = { gv, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+        SDL_GPUBufferBinding ib = { gi, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, fem ? f.fem_idx_elem : f.idx_elem);
+        SDL_GPUTextureSamplerBinding tb[16];
+        for (int u = 0; u < 13; ++u) { const GpuTexture& t = (hd && u >= 5 && u <= 7) ? hd->t[u - 5] : tx[u]; tb[u] = { t.SDLTexture(), u == 0 ? S.diffuse_smp : t.SDLSampler() }; }
+        if (o) {
+            o->pass->OnePassNpcLight(tb + 12, *o->gf, *o->light);
+            for (int u = 8; u < 12; ++u) tb[u] = tb[2];   // unused registers of the one-pass program
+            SDL_BindGPUFragmentSamplers(rp, 0, tb, 16);
+            o->pass->OnePassNpcPush(f.cmd, 9);
+        } else {
+            tb[13] = { f.terrain_depth, S.tex[1].SDLSampler() };
+            SDL_BindGPUFragmentSamplers(rp, 0, tb, 14);
+            SDL_PushGPUFragmentUniformData(f.cmd, 0, fu.b.data(), (Uint32)fu.b.size());
+        }
+        for (int tier = 0; tier < 2; ++tier) {
+            const uint32_t n = cnt[tier]; if (!n) continue;
+            const float base[4] = { (float)bas[tier], 0.f, 0.f, 0.f }; vu.set("base_inst", base, 4);
+            SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
+            SDL_DrawGPUIndexedPrimitives(rp, fem ? f.fem_index_count : f.index_count, n, 0, 0, 0);
+        }
+    }
+    SDL_GPUGraphicsPipeline* const hp = o ? S.one_pipe[1] : S.hair_pipe;
+    if (hp && f.hair_total) {
+        SDL_BindGPUGraphicsPipeline(rp, hp);
+        SDL_BindGPUVertexStorageBuffers(rp, 0, st, 5);
+        Ub hu(S.hfs);
+        const float cam3[4] = { f.cam[0], f.cam[1], f.cam[2], 0.f };
+        hu.set("md_cameraPos", cam3, 3); hu.set("md_farClip", &far1, 1); hu.set("depthTol", &tol, 1);
+        for (int h = 0; h < S.n_hairs; ++h) {
+            State::Hair& hr = S.hairs[h];
+            if (!f.hair_n[h] || !hr.usable) continue;
+            const float thr[3] = { hr.spec.threshold, hr.spec.threshold, hr.spec.threshold };
+            hu.set("md_hcolor", hr.spec.color, 3); hu.set("md_hdiffuse", hr.spec.diffuse, 4); hu.set("md_halpha", hr.spec.alpha, 4); hu.set("md_hthreshold", thr, 3); hu.set("md_hspec", &hr.spec.specular, 1);
+            SDL_GPUBufferBinding vb2 = { hr.vbo.SDLBuffer(), 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb2, 1);
+            SDL_GPUBufferBinding ib2 = { hr.ibo.SDLBuffer(), 0 }; SDL_BindGPUIndexBuffer(rp, &ib2, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            SDL_GPUTextureSamplerBinding tb[16] = { { hr.tex.SDLTexture(), S.diffuse_smp }, { S.tex[4].SDLTexture(), S.tex[4].SDLSampler() }, { S.tex[2].SDLTexture(), S.tex[2].SDLSampler() }, { f.terrain_depth, S.tex[1].SDLSampler() } };
+            if (o) {
+                for (int u = 3; u < 12; ++u) tb[u] = tb[2];
+                o->pass->OnePassNpcLight(tb + 12, *o->gf, *o->light);
+                SDL_BindGPUFragmentSamplers(rp, 0, tb, 16);
+                o->pass->OnePassNpcSet(10, "md_hcolor", hr.spec.color, 3); o->pass->OnePassNpcSet(10, "md_hdiffuse", hr.spec.diffuse, 4); o->pass->OnePassNpcSet(10, "md_halpha", hr.spec.alpha, 4);
+                o->pass->OnePassNpcSet(10, "md_hthreshold", thr, 3); o->pass->OnePassNpcSet(10, "md_hspec", &hr.spec.specular, 1);
+                o->pass->OnePassNpcPush(f.cmd, 10);
+            } else {
+                SDL_BindGPUFragmentSamplers(rp, 0, tb, 4);
+                SDL_PushGPUFragmentUniformData(f.cmd, 0, hu.b.data(), (Uint32)hu.b.size());
+            }
+            const float base[4] = { (float)f.hair_base[h], 0.f, 0.f, 0.f }; vu.set("base_inst", base, 4);
+            SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
+            SDL_DrawGPUIndexedPrimitives(rp, hr.n_idx, f.hair_n[h], 0, 0, 0);
+        }
+    }
+}
+
 void Record(const Frame& f) {
     if (!S.ready || !f.cmd || !f.vbo || !f.ibo || !f.terrain_depth || !f.view_proj || (f.n01 + f.n2 + f.fem_n01 + f.fem_n2 + f.xg_total + f.hair_total) == 0) return;
     for (int h = 0; h < S.n_hairs; ++h) if (f.hair_n[h] && !S.hairs[h].loaded) LoadHair(S.hairs[h]);
@@ -202,62 +278,54 @@ void Record(const Frame& f) {
     fu.set("md_skintone", zero4, 3);   /* body *= 1 - skintone * mask: 0 = the skin as stored; the per-NPC skin tone is not wired (UNKNOWN source) */ fu.set("md_color", zero4, 4); fu.set("md_muscleBlend", &zero1, 1); fu.set("md_cameraPos", cam4, 3); fu.set("md_farClip", &far1, 1); fu.set("md_waterHeightRel", &wh, 1);
     fu.set("md_bloodColour", zero4, 4); fu.set("md_hairColor", zero4, 3); fu.set("md_hairMult", zero4, 4); fu.set("md_hairAlpha", zero4, 4); fu.set("md_beardAlpha", zero4, 4);
     static const float tol = getenv("MD_NPC_SKIN_NODEPTH") ? 1e9f : 0.f; fu.set("depthTol", &tol, 1);   // diagnostic: the depth test against the terrain G-buffer off
-    SDL_BindGPUGraphicsPipeline(rp, S.pipe);
-    SDL_GPUBuffer* st[5] = { f.storage[0], f.storage[1], f.storage[2], f.storage[3], f.storage[4] }; SDL_BindGPUVertexStorageBuffers(rp, 0, st, 5);
     SDL_GPUViewport vpt = { 0.f, 0.f, (float)f.w, (float)f.h, 0.f, 1.f }; SDL_SetGPUViewport(rp, &vpt);
-    for (int grp = 0; grp < 2 + S.n_heads; ++grp) {
-        const bool fem = GroupFemale(grp);
-        State::Head* hd = grp >= 2 ? &S.heads[grp - 2] : nullptr;
-        if (hd && !hd->loaded) LoadHead(*hd);
-        if (hd && !hd->usable) hd = nullptr;   // missing file: the body set's default head
-        SDL_GPUBuffer* gv = fem ? f.fem_vbo : f.vbo; SDL_GPUBuffer* gi = fem ? f.fem_ibo : f.ibo;
-        uint32_t cnt[2], bas[2];
-        if (grp == 0) { cnt[0] = f.n01; cnt[1] = f.n2; bas[0] = 0; bas[1] = f.t2_base; }
-        else if (grp == 1) { cnt[0] = f.fem_n01; cnt[1] = f.fem_n2; bas[0] = f.fem_base01; bas[1] = f.fem_base2; }
-        else { for (int t = 0; t < 2; ++t) { cnt[t] = f.xg_n[grp - 2][t]; bas[t] = f.xg_base[grp - 2][t]; } }
-        if (!(cnt[0] + cnt[1]) || !gv || !gi || (fem && !S.fem_ok)) continue;
-        GpuTexture* tx = fem ? S.texf : S.tex;
-        SDL_GPUBufferBinding vb = { gv, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
-        SDL_GPUBufferBinding ib = { gi, 0 }; SDL_BindGPUIndexBuffer(rp, &ib, fem ? f.fem_idx_elem : f.idx_elem);
-        SDL_GPUTextureSamplerBinding tb[14];
-        for (int u = 0; u < 13; ++u) { const GpuTexture& t = (hd && u >= 5 && u <= 7) ? hd->t[u - 5] : tx[u]; tb[u] = { t.SDLTexture(), u == 0 ? S.diffuse_smp : t.SDLSampler() }; }
-        tb[13] = { f.terrain_depth, S.tex[1].SDLSampler() };
-        SDL_BindGPUFragmentSamplers(rp, 0, tb, 14);
-        SDL_PushGPUFragmentUniformData(f.cmd, 0, fu.b.data(), (Uint32)fu.b.size());
-        for (int tier = 0; tier < 2; ++tier) {
-            const uint32_t n = cnt[tier]; if (!n) continue;
-            const float base[4] = { (float)bas[tier], 0.f, 0.f, 0.f }; vu.set("base_inst", base, 4);
-            SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
-            SDL_DrawGPUIndexedPrimitives(rp, fem ? f.fem_index_count : f.index_count, n, 0, 0, 0);
-        }
-    }
-    if (S.hair_pipe && f.hair_total) {
-        SDL_BindGPUGraphicsPipeline(rp, S.hair_pipe);
-        SDL_BindGPUVertexStorageBuffers(rp, 0, st, 5);
-        Ub hu(S.hfs);
-        const float cam3[4] = { f.cam[0], f.cam[1], f.cam[2], 0.f };
-        hu.set("md_cameraPos", cam3, 3); hu.set("md_farClip", &far1, 1); hu.set("depthTol", &tol, 1);
-        for (int h = 0; h < S.n_hairs; ++h) {
-            State::Hair& hr = S.hairs[h];
-            if (!f.hair_n[h] || !hr.usable) continue;
-            const float thr[3] = { hr.spec.threshold, hr.spec.threshold, hr.spec.threshold };
-            hu.set("md_hcolor", hr.spec.color, 3); hu.set("md_hdiffuse", hr.spec.diffuse, 4); hu.set("md_halpha", hr.spec.alpha, 4); hu.set("md_hthreshold", thr, 3); hu.set("md_hspec", &hr.spec.specular, 1);
-            SDL_GPUBufferBinding vb2 = { hr.vbo.SDLBuffer(), 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb2, 1);
-            SDL_GPUBufferBinding ib2 = { hr.ibo.SDLBuffer(), 0 }; SDL_BindGPUIndexBuffer(rp, &ib2, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-            SDL_GPUTextureSamplerBinding tb[4] = { { hr.tex.SDLTexture(), S.diffuse_smp }, { S.tex[4].SDLTexture(), S.tex[4].SDLSampler() }, { S.tex[2].SDLTexture(), S.tex[2].SDLSampler() }, { f.terrain_depth, S.tex[1].SDLSampler() } };
-            SDL_BindGPUFragmentSamplers(rp, 0, tb, 4);
-            SDL_PushGPUFragmentUniformData(f.cmd, 0, hu.b.data(), (Uint32)hu.b.size());
-            const float base[4] = { (float)f.hair_base[h], 0.f, 0.f, 0.f }; vu.set("base_inst", base, 4);
-            SDL_PushGPUVertexUniformData(f.cmd, 0, vu.b.data(), (Uint32)vu.b.size());
-            SDL_DrawGPUIndexedPrimitives(rp, hr.n_idx, f.hair_n[h], 0, 0, 0);
-        }
-    }
+    Draws(rp, f, vu, fu, nullptr, far1, tol);
     SDL_EndGPURenderPass(rp);
     static int logged = 0; if (logged++ % 600 == 0) fprintf(stderr, "[NpcSkin] pass drew %u + %u instances\n", f.n01, f.n2);
 }
 
+void DrawOnePass(SDL_GPURenderPass* rp, const Frame& f, const OnePass& o) {
+    if (!S.ready || !S.one_pipe[0] || !f.cmd || !f.vbo || !f.ibo || !f.view_proj || (f.n01 + f.n2 + f.fem_n01 + f.fem_n2 + f.xg_total + f.hair_total) == 0) return;
+    for (int h = 0; h < S.n_hairs; ++h) if (f.hair_n[h] && !S.hairs[h].loaded) LoadHair(S.hairs[h]);
+    Ub vu(S.vs), fu(S.fs);
+    for (int c = 0; c < 4; ++c) vu.set("vp", f.view_proj + 4 * c, 4, c);
+    const float cam4[4] = { f.cam[0], f.cam[1], f.cam[2], 0.f }, shift[4] = { o.shift[0], o.shift[1], o.shift[2], 0.f }, wh = -1e5f, zero1 = 0.f, zero4[4] = {};
+    for (int kind = 9; kind <= 10; ++kind) {
+        o.pass->OnePassNpcUniforms(kind, *o.gf, f.w, f.h, o.sun, o.sun_col, o.amb);
+        o.pass->OnePassNpcSet(kind, "md_cameraPos", cam4, 3); o.pass->OnePassNpcSet(kind, "md_shift", shift, 4);
+    }
+    o.pass->OnePassNpcSet(9, "md_skintone", zero4, 3); o.pass->OnePassNpcSet(9, "md_color", zero4, 4); o.pass->OnePassNpcSet(9, "md_muscleBlend", &zero1, 1); o.pass->OnePassNpcSet(9, "md_waterHeightRel", &wh, 1);
+    o.pass->OnePassNpcSet(9, "md_bloodColour", zero4, 4); o.pass->OnePassNpcSet(9, "md_hairColor", zero4, 3); o.pass->OnePassNpcSet(9, "md_hairMult", zero4, 4); o.pass->OnePassNpcSet(9, "md_hairAlpha", zero4, 4); o.pass->OnePassNpcSet(9, "md_beardAlpha", zero4, 4);
+    Draws(rp, f, vu, fu, &o, o.gf->far_clip, 0.f);
+    static int logged = 0; if (logged++ % 600 == 0) fprintf(stderr, "[NpcSkin] one pass drew %u + %u + %u head-group, %u hair, female %u + %u instances\n", f.n01, f.n2, f.xg_total, f.hair_total, f.fem_n01, f.fem_n2);
+}
+
+bool InitOnePass(GroundLivePass& pass, SDL_GPUTextureFormat colour) {
+    if (!S.ready) return false;
+    if (S.one_pipe[0]) return true;
+    for (int k = 0; k < 2; ++k) {
+        if (!pass.OnePassShader(1, true, 9 + k)) return false;
+        const std::vector<uint32_t>& spv = pass.OnePassNpcSpv(9 + k);
+        SDL_GPUShaderCreateInfo si = {}; si.code = (const Uint8*)spv.data(); si.code_size = spv.size() * 4; si.entrypoint = "main"; si.format = SDL_GPU_SHADERFORMAT_SPIRV;
+        si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; si.num_samplers = 16; si.num_uniform_buffers = 1;
+        S.one_fs[k] = SDL_CreateGPUShader(S.dev, &si);
+        if (!S.one_fs[k]) { fprintf(stderr, "[NpcSkin] one-pass fragment %d: %s\n", k, SDL_GetError()); return false; }
+        SDL_GPUVertexBufferDescription vb; SDL_GPUVertexAttribute va[7]; VertexInput(vb, va);
+        SDL_GPUColorTargetDescription ct = {}; ct.format = colour;
+        SDL_GPUGraphicsPipelineCreateInfo gi = {}; gi.vertex_shader = S.vs.sh; gi.fragment_shader = S.one_fs[k]; gi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        gi.vertex_input_state.vertex_buffer_descriptions = &vb; gi.vertex_input_state.num_vertex_buffers = 1; gi.vertex_input_state.vertex_attributes = va; gi.vertex_input_state.num_vertex_attributes = 7;
+        gi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL; gi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        gi.depth_stencil_state.enable_depth_test = true; gi.depth_stencil_state.enable_depth_write = true; gi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+        gi.target_info.color_target_descriptions = &ct; gi.target_info.num_color_targets = 1; gi.target_info.has_depth_stencil_target = true; gi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        S.one_pipe[k] = SDL_CreateGPUGraphicsPipeline(S.dev, &gi);
+        if (!S.one_pipe[k]) { fprintf(stderr, "[NpcSkin] one-pass pipeline %d: %s\n", k, SDL_GetError()); return false; }
+    }
+    return true;
+}
+
 void Shutdown() {
     if (!S.dev) return;
+    for (int k = 0; k < 2; ++k) { if (S.one_pipe[k]) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.one_pipe[k]); if (S.one_fs[k]) SDL_ReleaseGPUShader(S.dev, S.one_fs[k]); }
     if (S.pipe) SDL_ReleaseGPUGraphicsPipeline(S.dev, S.pipe);
     if (S.vs.sh) SDL_ReleaseGPUShader(S.dev, S.vs.sh);
     if (S.fs.sh) SDL_ReleaseGPUShader(S.dev, S.fs.sh);

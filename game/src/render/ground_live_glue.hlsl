@@ -105,7 +105,10 @@ float4 gwShade(float4 fragCoord, float3 posU, float3 posM, GBuffer buffer)
 {
 #ifdef GW_ONEPASS_LIGHT   // gw_sunCol = sunColour (w: strength), gw_ambCol = envColour.w, ambientParams.w, world extent
     gwAlb = buffer.buf0.rgb; gwT0 = float4(0.0, 0.0, 0.0, gwGlossValue); gwT1 = float4(buffer.buf1.rgb, 0.0); gwT2 = buffer.buf2;
-#ifdef GW_GRASS   // the blades' own depth is from metres against a camera in the original's units; the light wants the distance in units
+#if defined(GW_SKIN) || defined(GW_HAIR)   // character.hlsl keeps a second value beside the normal
+    gwT1 = buffer.buf1;
+#endif
+#if defined(GW_GRASS) || defined(GW_SKIN) || defined(GW_HAIR)   // these programs' depth is from metres; the light wants the distance in the original's units
     gwT2.r = length(posU - float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w)) / farClip;
 #endif
     float3 camU = float3((gw_camWsOne.x - gw_originM.x) * gw_originM.w, gw_camWsOne.y * gw_originM.w, (gw_camWsOne.z - gw_originM.y) * gw_originM.w);
@@ -133,7 +136,53 @@ float4 gwShade(float4 fragCoord, float3 posU, float3 posM, GBuffer buffer)
     return float4(1.0 - exp(-lerp(c, float3(0.62, 0.58, 0.50), f) * 1.8), 1.0);
 #endif
 }
-#ifdef GW_GRASS
+#if defined(GW_SKIN) || defined(GW_HAIR)   // NPC body / hair on the install's character.hlsl (the chain's wrappers: npc_skin_glue.h), shaded here
+#ifndef VPOS
+#define VPOS SV_Position
+#endif
+float4 md_border_tex2D(sampler2D s, float2 uv) { float4 c = tex2D(s, uv); return (any(uv < 0.0) || any(uv > 1.0)) ? float4(0.0, 0.0, 0.0, 0.0) : c; }
+#define tex2D md_border_tex2D   // tex_address_mode border of the material
+#define main_fs ch_orig_fs
+#define hair_fs ch_hair_fs
+#include "@SKIN@"
+#undef main_fs
+#undef hair_fs
+#undef tex2D
+uniform float3 md_cameraPos;   // the camera in the space of the NPC positions
+uniform float4 md_shift;       // xyz: NPC position space -> world metres
+void gwNpc(float4 fragCoord, float4 worldPos, GBuffer buffer, out float4 gwColour)
+{
+    float3 posM = worldPos.xyz + md_shift.xyz;
+    float3 posU = float3((posM.x - gw_originM.x) * gw_originM.w, posM.y * gw_originM.w, (posM.z - gw_originM.y) * gw_originM.w);
+    gwColour = gwShade(fragCoord, posU, posM, buffer);
+}
+#ifdef GW_SKIN
+sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2); sampler2D md_s3 : register(s3); sampler2D md_s4 : register(s4);
+sampler2D md_s5 : register(s5); sampler2D md_s6 : register(s6); sampler2D md_s7 : register(s7);
+uniform float3 md_skintone; uniform float4 md_color; uniform float md_muscleBlend; uniform float md_waterHeightRel; uniform float4 md_bloodColour;
+uniform float3 md_hairColor; uniform float4 md_hairMult; uniform float4 md_hairAlpha; uniform float4 md_beardAlpha;
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float2 texCoord : TEXCOORD0, [[vk::location(1)]] float3 normal : TEXCOORD1, [[vk::location(2)]] float3 binormal : TEXCOORD2,
+          [[vk::location(3)]] float3 tangent : TEXCOORD3, [[vk::location(4)]] float3 camDir : TEXCOORD4, [[vk::location(5)]] float4 worldPos : TEXCOORD5, [[vk::location(6)]] float3 wet : TEXCOORD6,
+          [[vk::location(7)]] float4 blood : TEXCOORD7, out float4 gwColour : SV_Target0)
+{
+    GBuffer buffer;
+    // hair, beard, vest and blood units (s8..s12) hold the material's defaults here: s2 (nothing) and s4 (flat) stand for them, 16 samplers with the light's
+    ch_orig_fs(fragCoord, texCoord, normal, binormal, tangent, camDir, worldPos, wet, blood, md_s0, md_s1, md_s2, md_s3, md_s4, md_s5, md_s6, md_s7, md_s2, md_s2, md_s2, md_s4, md_s2,
+               md_skintone, md_color, md_muscleBlend, md_cameraPos, farClip, md_waterHeightRel, md_bloodColour, md_hairColor, md_hairMult, md_hairAlpha, md_beardAlpha, buffer);
+    gwNpc(fragCoord, worldPos, buffer, gwColour);
+}
+#else
+sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2);
+uniform float3 md_hcolor; uniform float4 md_hdiffuse; uniform float4 md_halpha; uniform float3 md_hthreshold; uniform float md_hspec;
+void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float2 texCoord : TEXCOORD0, [[vk::location(1)]] float3 normal : TEXCOORD1, [[vk::location(2)]] float3 binormal : TEXCOORD2,
+          [[vk::location(3)]] float3 tangent : TEXCOORD3, [[vk::location(4)]] float3 camDir : TEXCOORD4, [[vk::location(5)]] float4 worldPos : TEXCOORD5, out float4 gwColour : SV_Target0)
+{
+    GBuffer buffer;
+    ch_hair_fs(fragCoord, texCoord, normal, binormal, tangent, camDir, worldPos, md_s0, md_s1, md_s2, md_hcolor, md_hdiffuse, md_halpha, md_hthreshold, md_cameraPos, farClip, md_hspec, buffer);
+    gwNpc(fragCoord, worldPos, buffer, gwColour);
+}
+#endif
+#elif defined(GW_GRASS)
 uniform float md_threshold; uniform float3 md_cameraPos; uniform float md_waterHeightRel; uniform float md_wetness;
 sampler2D md_s0 : register(s0); sampler2D md_s1 : register(s1); sampler2D md_s2 : register(s2);
 void main(float4 fragCoord : SV_Position, [[vk::location(0)]] float4 color : COLOR, [[vk::location(1)]] float2 texCoord : TEXCOORD0, [[vk::location(2)]] float4 worldPos : TEXCOORD1, out float4 gwColour : SV_Target0)

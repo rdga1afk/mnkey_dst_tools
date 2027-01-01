@@ -5,6 +5,8 @@
 // 4 ground textures (MD_ONEPASS_LAYERS=1: 2 samples; default 3 layers + blend map, 7 samples), 5 building textures, 6 light, 7 fog + tonemap, 8 sky, 10 the ground drawn by the install's terrain program,
 // 11 = 10 lit by the install's main light.
 struct MdCamera;
+struct SDL_GPUCommandBuffer;
+namespace md::npcskin { struct Frame; }
 
 namespace onepass {
 bool Enabled();
@@ -12,8 +14,10 @@ bool Enabled();
 void CountAcquire(bool got);
 // MD_WAIT_SWAPCHAIN=1 (default off): the normal path waits for a swapchain image instead of running a frame without one
 bool WaitSwapchain();
-void RenderFrame(const MdCamera& cam, float aspect);
-// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA)
+// the NPCs of the normal path: prepare uploads their bones and visible lists into cmd (outside a pass), fill describes the draws
+struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&); };
+void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr);
+// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1)
 bool Set(const char* key, float value);
 bool AdaptedLogLum(float& out);   // R14 arm B: log of the adapted luminance kept on the CPU; false when that arm is off
 void ReportSettings();   // prints the "[onepass] settings:" line with the values in use now

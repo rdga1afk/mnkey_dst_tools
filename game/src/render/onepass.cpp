@@ -7,6 +7,7 @@
 #include "town_foliage.h"
 #include "horizon_cull.h"
 #include "town_buildings.h"
+#include "npc_skin_live.h"
 #include "ground_live_driver.h"
 #include "scene_render.h"
 #include "sky_clouds.h"
@@ -130,12 +131,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0 };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f };
     }();
     return s;
 }
@@ -727,10 +728,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -768,6 +769,8 @@ bool Set(const char* key, float v) {
     }
     else if (!strcmp(key, "sky") && v >= 0.f && v <= 2.f) s.sky = (int)v;
     else if (!strcmp(key, "rocks") && v >= 0.f && v <= 1.f) s.rocks = (int)v;
+    else if (!strcmp(key, "npc")) s.npc = v != 0.f;
+    else if (!strcmp(key, "scale") && v >= 0.5f && v <= 1.f) s.scale = v;
     else return false;
     return true;
 }
@@ -840,7 +843,7 @@ void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* 
     SDL_SetGPUScissor(rp, &all);
 }
 
-void RenderFrame(const MdCamera& cam, float aspect) {
+void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs) {
     md::GpuDevice& dev = md::GpuDevice::Get();
     SceneRender& sr = SceneRender::Get();
     dev.BeginFrame();
@@ -879,6 +882,10 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (!on) { on = true; TownFoliage::Get().SetGrassExe(true); TownFoliage::Get().SetEnabled(true, 100.f); TownFoliage::Get().SetGrass(true, 50.f, 1.f); }
         TownFoliage::Get().Tick(abs_cam.pos.x, abs_cam.pos.z);
     }
+    // NPC bodies and hair (key "npc"): bones and visible lists before any pass
+    const bool npc_on = npcs && Live().npc && !CountMode() && !Hdr() && rung >= 11 && g.install_state == 1 && md::npcskin::Ready()
+        && md::npcskin::InitOnePass(md::GroundLiveDriver::Get().Pass(), SDL_GetGPUSwapchainTextureFormat(dev.SDLDevice(), _wnd::ptr()))
+        && npcs->prepare(npcs->user, cmd);
     mark(2);
     if (!g.ground_tried) LoadGround(abs_cam.pos.x, abs_cam.pos.z);
     if (rung >= 10) InstallReady(dev.SDLDevice(), abs_cam);
@@ -944,7 +951,7 @@ void RenderFrame(const MdCamera& cam, float aspect) {
     mark(6);
     CountAcquire(sc != nullptr);
     if (!sc) { dev.SubmitFrame(cmd); return; }
-    static const float scale = [] { const char* e = getenv("MD_ONEPASS_SCALE"); const float v = e ? (float)atof(e) : 1.f; return v >= 0.5f && v < 1.f ? v : 1.f; }();
+    const float scale = Live().scale >= 0.5f && Live().scale < 1.f ? Live().scale : 1.f;
     const uint32_t sw = scale < 1.f ? (uint32_t)(w * scale + 0.5f) : w, sh = scale < 1.f ? (uint32_t)(h * scale + 0.5f) : h;
     if ((int)sw != g.dw || (int)sh != g.dh || (scale < 1.f || AntiAlias() || Expo()) != (g.color != nullptr)) {
         if (g.depth) SDL_ReleaseGPUTexture(dev.SDLDevice(), g.depth);
@@ -1013,6 +1020,16 @@ void RenderFrame(const MdCamera& cam, float aspect) {
         if (rung >= 3) buildings();
         static const bool grass_first = !getenv("MD_ONEPASS_GRASSLAST");   // blades before the ground, which early depth then skips under them (MD_ONEPASS_GRASSLAST: the other order)
         const float gcam[3] = { abs_cam.pos.x, abs_cam.pos.y, abs_cam.pos.z };
+        if (npc_on && md_onepass_install_light(g.gl)) {   // before the ground, which early depth then skips under them
+            md::npcskin::Frame nf;
+            const Mat4 lvp = cam.ViewProjMatrix(aspect);   // the NPC positions are in the local camera's space
+            nf.cmd = cmd; nf.w = g.dw; nf.h = g.dh; nf.view_proj = mat4_ptr(lvp); cam.CamPosToArr(nf.cam);
+            npcs->fill(npcs->user, nf);
+            md::npcskin::OnePass o{ &md::GroundLiveDriver::Get().Pass(), &g.gf, &g.gl, { g.gl.sun_dir[0], g.gl.sun_dir[1], g.gl.sun_dir[2], 0.f },
+                { g.gl.sun_colour[0], g.gl.sun_colour[1], g.gl.sun_colour[2], g.gl.sun_colour[3] }, { g.gl.env_w, g.gl.ambient_w, g.gl.world_extent, 0.f },
+                { abs_cam.pos.x - cam.pos.x, abs_cam.pos.y - cam.pos.y, abs_cam.pos.z - cam.pos.z } };
+            md::npcskin::DrawOnePass(rp, nf, o);
+        }
         if (grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);
         DrawTerrain(rp, cmd, mat4_ptr(vp), abs_cam.pos, nodes);
         if (!grass_first) DrawGrass(dev, rp, cmd, mat4_ptr(vp), gcam);

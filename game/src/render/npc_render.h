@@ -37,6 +37,8 @@ struct alignas(16) NpcFragUBO {
 // ── NpcRender ────────────────────────────────────────────────────────────────
 // Owns all NPC GPU state: pipelines, SSBOs, skin mesh, animation clip indices.
 // Init() = former InitNpcSDL(). RenderFrame() = the SDL_GPU NPC render block.
+namespace md::npcskin { struct Frame; }
+
 struct NpcRender {
     static NpcRender& Get() { static NpcRender s; return s; }
 
@@ -190,6 +192,7 @@ private:
         bool sc_acquired = false;
     };
     md::GpuTextureHandle AcquireSwapchainCached(FrameCtx& fc, uint32_t* out_w, uint32_t* out_h);
+    void FillSkinInstances(md::npcskin::Frame& f);
     // resolution_scale (#253): AcquireSwapchainCached returns the internal-resolution scene target while the upscale is
     // active; this returns the REAL swapchain (final upscale blit, screenshot capture).
     md::GpuTextureHandle AcquireRealSwapchain(FrameCtx& fc, uint32_t* out_w, uint32_t* out_h);

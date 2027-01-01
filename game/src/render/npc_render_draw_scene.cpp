@@ -495,6 +495,24 @@ void NpcRender::DrawSkyHdr(const MdCamera& cam, SDL_GPURenderPass* rp, SDL_GPUCo
     pv.Draw(3, 1, 0, 0);
 }
 
+// the meshes, buffers and instance groups of this frame's visible NPCs (both renderers)
+void NpcRender::FillSkinInstances(md::npcskin::Frame& f)
+{
+    f.vbo = skin_vbo.SDLBuffer(); f.ibo = ibuf.SDLBuffer(); f.idx_elem = idx_elem; f.index_count = index_count;
+    f.storage[0] = TransformSoA::Get().SDLTransformBuffer(); f.storage[1] = vis_buf.SDLBuffer(); f.storage[2] = TransformSoA::Get().SDLFactionBuffer();
+    f.storage[3] = AnimationSoA::Get().SDLBonesBuffer(); f.storage[4] = TransformSoA::Get().SDLSkinBuffer();
+    f.n01 = t01_count_; f.n2 = t2_count_; f.t2_base = (uint32_t)MAX_ANIMATED_NPC;
+    if (fem_ok_) {
+        f.fem_vbo = skin_vbo_f.SDLBuffer(); f.fem_ibo = mesh_f.ibo.SDLBuffer(); f.fem_index_count = mesh_f.index_count;
+        f.fem_idx_elem = mesh_f.indices_u16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT;
+        f.fem_n01 = f01_count_; f.fem_n2 = f2_count_; f.fem_base01 = 2u * MAX_ANIMATED_NPC; f.fem_base2 = 3u * MAX_ANIMATED_NPC;
+    }
+    for (int g = 0; g < md::npcskin::HeadGroupCount(); ++g) for (int t = 0; t < 2; ++t) {
+        f.xg_n[g][t] = xg_count_[g][t]; f.xg_base[g][t] = (uint32_t)(4 + 2 * g + t) * MAX_ANIMATED_NPC; f.xg_total += xg_count_[g][t];
+    }
+    for (int h = 0; h < md::npcskin::HairGroupCount(); ++h) { f.hair_n[h] = hair_count_[h]; f.hair_base[h] = (uint32_t)(md::npcskin::kHairRegionBase + h) * MAX_ANIMATED_NPC; f.hair_total += hair_count_[h]; }
+}
+
 void NpcRender::RecordSkinPass(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* const target[3], SDL_GPUTexture* depth, int w, int h, const MdCamera& cam, SDL_GPUTexture* terrain_depth, const MdCamera& abs_cam)
 {
     const float asp = (float)window_get_width() / (float)window_get_height();
@@ -513,19 +531,7 @@ void NpcRender::RecordSkinPass(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* const 
     f.cmd = cmd; for (int i = 0; i < 3; ++i) f.target[i] = target[i];
     f.depth = depth; f.terrain_depth = terrain_depth; f.w = w; f.h = h; f.view_proj = mat4_ptr(vp);
     cam.CamPosToArr(f.cam); f.far_clip = md::GroundLiveDriver::Get().FarClip();
-    f.vbo = skin_vbo.SDLBuffer(); f.ibo = ibuf.SDLBuffer(); f.idx_elem = idx_elem; f.index_count = index_count;
-    f.storage[0] = TransformSoA::Get().SDLTransformBuffer(); f.storage[1] = vis_buf.SDLBuffer(); f.storage[2] = TransformSoA::Get().SDLFactionBuffer();
-    f.storage[3] = AnimationSoA::Get().SDLBonesBuffer(); f.storage[4] = TransformSoA::Get().SDLSkinBuffer();
-    f.n01 = t01_count_; f.n2 = t2_count_; f.t2_base = (uint32_t)MAX_ANIMATED_NPC;
-    if (fem_ok_) {
-        f.fem_vbo = skin_vbo_f.SDLBuffer(); f.fem_ibo = mesh_f.ibo.SDLBuffer(); f.fem_index_count = mesh_f.index_count;
-        f.fem_idx_elem = mesh_f.indices_u16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT;
-        f.fem_n01 = f01_count_; f.fem_n2 = f2_count_; f.fem_base01 = 2u * MAX_ANIMATED_NPC; f.fem_base2 = 3u * MAX_ANIMATED_NPC;
-    }
-    for (int g = 0; g < md::npcskin::HeadGroupCount(); ++g) for (int t = 0; t < 2; ++t) {
-        f.xg_n[g][t] = xg_count_[g][t]; f.xg_base[g][t] = (uint32_t)(4 + 2 * g + t) * MAX_ANIMATED_NPC; f.xg_total += xg_count_[g][t];
-    }
-    for (int h = 0; h < md::npcskin::HairGroupCount(); ++h) { f.hair_n[h] = hair_count_[h]; f.hair_base[h] = (uint32_t)(md::npcskin::kHairRegionBase + h) * MAX_ANIMATED_NPC; f.hair_total += hair_count_[h]; }
+    FillSkinInstances(f);
     md::npcskin::Record(f);
     skin_drawn_ = (f.n01 + f.n2 + f.fem_n01 + f.fem_n2 + f.xg_total + f.hair_total) > 0;
 }

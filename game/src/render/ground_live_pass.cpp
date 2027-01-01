@@ -34,6 +34,7 @@ bool GroundLivePass::Init(SDL_GPUDevice* dev, const std::string& kd) {
         for (const auto& e : std::filesystem::directory_iterator(dir + d))
             if (e.path().extension() == ".hlsl" && e.path().string() != vsf && e.path().string() != fsf) deps.push_back(e.path().string());
     rep("@GB@", dir + "deferred/gbuffer.hlsl");
+    rep("@SKIN@", dir + "deferred/character.hlsl");
     for (size_t at; (at = glue.find("@DIR@")) != std::string::npos;) glue.replace(at, 5, dir);
     one_glue_ = glue; one_deps_ = deps;
     {   // DE-395 B: our own combined ground + light program (private main repo, loaded by path)
@@ -320,18 +321,21 @@ const char* GroundLivePass::OnePassShader(int biomes, bool install_light, int ki
     if (kind == 4) defs += "#define OWN_NOCLIFFBAKE\n";
     if (kind == 5) defs = "#define DX11\n";
     if (kind == 6) defs += "#define GW_GRASS\n";   // install_light is set by the caller
-    if (kind >= 7) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
+    if (kind == 7 || kind == 8) defs = kind == 7 ? "#define DX11\n#define E3_VS\n" : "#define DX11\n";
+    if (kind >= 9) defs += kind == 9 ? "#define GW_SKIN\n" : "#define GW_HAIR\n";   // NPC body / hair
     static const bool own_material = getenv("MD_ONEPASS_OWN") && getenv("MD_ONEPASS_OWN")[0] == '1';
-    const bool own = (kind != 0 && kind < 6) || (install_light && own_material && !own_glue_.empty());
+    const bool vs_kind = kind == 7 || kind == 8;
+    const bool own = (kind != 0 && kind < 6) || (kind < 9 && install_light && own_material && !own_glue_.empty());
     for (int b = 1; b < biomes; ++b) defs += "#define BLEND" + std::to_string(b) + " " + std::to_string(b) + "\n";   // one BLEND per biome after the first, as Init does
     if (const char* od = getenv("MD_ONEPASS_OWNDEF"); od && od[0]) { std::stringstream ds(od); for (std::string d; std::getline(ds, d, ',');) defs += "#define " + d + "\n"; }
     hlsl::Compiled fc;
-    if (!hlsl::Compile(defs + (kind >= 7 ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, kind == 7 ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
+    if (!hlsl::Compile(defs + (vs_kind ? vlight_glue_ : kind == 5 ? fogvol_glue_ : own ? own_glue_ : one_glue_), one_deps_, kind == 7 ? 'v' : 'f', fc) || !fc.valid) { fprintf(stderr, "[WARN] ground live: one-pass fragment (%d): %s %s\n", biomes, fc.log.c_str(), fc.valid_log.c_str()); return nullptr; }
     std::vector<hlsl::UniformMember> mem; uint32_t sz = 0;
     if (!hlsl::GlobalBlockMembers(fc.spv, mem, sz)) { fprintf(stderr, "[WARN] ground live: one-pass program %d: no uniform block (%zu words)\n", kind, fc.spv.size()); return nullptr; }
     Variant& v = one_[at]; v.ub_size = sz; v.ub.assign(sz + 16, 0);
     for (const auto& u : mem) v.mem.push_back({ u.name, { u.offset, u.array_stride } });
     hlsl::RegisterForPipeline(fc);
+    if (kind >= 9) npc_spv_[kind - 9] = fc.spv;
     path = fc.cache_path;
     return path.c_str();
 }
@@ -388,6 +392,23 @@ void GroundLivePass::OnePassGrassBind(SDL_GPURenderPass* rp, SDL_GPUCommandBuffe
     }
     SDL_BindGPUFragmentSamplers(rp, 0, tb, kTileSamplers);
     SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size);
+}
+
+void GroundLivePass::OnePassNpcUniforms(int kind, const GroundLiveFrame& f, int w, int h, const float sun[4], const float sun_col[4], const float amb[4]) {
+    Variant& v = one_[19 + kind];
+    const float vpt[4] = { (float)w, (float)h, 1.f / (float)w, 1.f / (float)h }, origin[4] = { 14745.6f, 14745.6f, 0.f, 10.f }, dn = 50.f;
+    SetIn(v, "viewport", vpt, 4); SetIn(v, "gw_originM", origin, 4); SetIn(v, "farClip", &f.far_clip, 1); SetIn(v, "md_fogVolDn", &dn, 1);
+    SetIn(v, "gw_sun", sun, 4); SetIn(v, "gw_sunCol", sun_col, 4); SetIn(v, "gw_ambCol", amb, 4);
+    const float cam[4] = { f.cam_ws[0], f.cam_ws[1], f.cam_ws[2], 0.f }; SetIn(v, "gw_camWsOne", cam, 4);
+    SetOneFog(v);
+}
+void GroundLivePass::OnePassNpcSet(int kind, const char* name, const float* data, int n) { SetIn(one_[19 + kind], name, data, n); }
+void GroundLivePass::OnePassNpcPush(SDL_GPUCommandBuffer* cmd, int kind) { Variant& v = one_[19 + kind]; if (!v.ub.empty()) SDL_PushGPUFragmentUniformData(cmd, 0, v.ub.data(), v.ub_size); }
+void GroundLivePass::OnePassNpcLight(SDL_GPUTextureSamplerBinding out[4], const GroundLiveFrame& f, const GroundLiveLightParams& light) {
+    if (!tile_clamp_) { SDL_GPUSamplerCreateInfo sc = {}; sc.min_filter = sc.mag_filter = SDL_GPU_FILTER_LINEAR; sc.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        sc.address_mode_u = sc.address_mode_v = sc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; sc.max_lod = 16; tile_clamp_ = SDL_CreateGPUSampler(dev_, &sc); }
+    out[0] = { light.ambient_map, light.ambient_smp ? light.ambient_smp : linear_ }; out[1] = { light.irr_cube, light.irr_smp ? light.irr_smp : linear_ };
+    out[2] = { light.spec_cube, light.spec_smp ? light.spec_smp : linear_ }; out[3] = { one_fogvol_ ? one_fogvol_ : f.interior, one_fogvol_ ? tile_clamp_ : linear_ };
 }
 
 void GroundLivePass::OnePassFogVolDraw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFrame& f, const float rays[3][4]) {
