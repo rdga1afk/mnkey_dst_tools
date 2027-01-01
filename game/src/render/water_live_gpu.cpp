@@ -93,10 +93,10 @@ void WaterLivePass::BuildDepthMap(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sce
     dvalid_ = true;
 }
 
-bool WaterLivePass::Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string& kd) {
+bool WaterLivePass::Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string& kd, bool exposed) {
     dev_ = dev;
     std::string log;
-    if (!CompileWaterLive(kd, sh_, log)) { MD_LOG(MD_LOG_WARNING, "water live: %s", log.c_str()); return false; }
+    if (!CompileWaterLive(kd, sh_, log, exposed)) { MD_LOG(MD_LOG_WARNING, "water live: %s", log.c_str()); return false; }
     SDL_GPUShaderCreateInfo sv = {}; sv.code = (const Uint8*)sh_.vs.spv.data(); sv.code_size = sh_.vs.spv.size() * 4; sv.entrypoint = "main"; sv.format = SDL_GPU_SHADERFORMAT_SPIRV;
     sv.stage = SDL_GPU_SHADERSTAGE_VERTEX; sv.num_uniform_buffers = 1;
     SDL_GPUShaderCreateInfo sf = sv; sf.code = (const Uint8*)sh_.fs.spv.data(); sf.code_size = sh_.fs.spv.size() * 4; sf.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; sf.num_samplers = 12;
@@ -159,7 +159,9 @@ void WaterLivePass::Draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const
     SetNamed(sh_.fmem, fub_, "sunColour", sunc, 4); SetNamed(sh_.fmem, fub_, "GROUND_Colour", f.ambient, 3); SetNamed(sh_.fmem, fub_, "ambientParams", ambp, 4); SetNamed(sh_.fmem, fub_, "sunDirection", f.to_sun, 3);
     SetNamed(sh_.fmem, fub_, "envColour__w", env, 4); SetNamed(sh_.fmem, fub_, "FOG_FAR", fogf, 4); SetNamed(sh_.fmem, fub_, "farClip", &far_clip, 1); SetNamed(sh_.fmem, fub_, "invStrength", &inv_strength, 1);
     SetNamed(sh_.fmem, fub_, "invOpacity", &inv_opacity, 1); SetNamed(sh_.fmem, fub_, "distortion", dist, 2); SetNamed(sh_.fmem, fub_, "gloss__w", &gloss, 1); SetNamed(sh_.fmem, fub_, "glow", &glow, 1);
-    SetNamed(sh_.fmem, fub_, "gameTime__w", &f.time_s, 1); SetNamed(sh_.fmem, fub_, "rainAmount__w", &rain, 1); SetNamed(sh_.fmem, fub_, "blendChannel", &blend_ch, 1);
+    SetNamed(sh_.fmem, fub_, "gameTime__w", &f.time_s, 1);
+    // the exposed variant declares these itself, under the plain names
+    SetNamed(sh_.fmem, fub_, "envColour", env, 4); SetNamed(sh_.fmem, fub_, "gloss", &gloss, 1); SetNamed(sh_.fmem, fub_, "gameTime", &f.time_s, 1); SetNamed(sh_.fmem, fub_, "rainAmount", &rain, 1); SetNamed(sh_.fmem, fub_, "md_exposure", &f.exposure, 1); SetNamed(sh_.fmem, fub_, "rainAmount__w", &rain, 1); SetNamed(sh_.fmem, fub_, "blendChannel", &blend_ch, 1);
     SDL_GPUTextureSamplerBinding tb[12];
     for (int i = 0; i < 12; ++i) tb[i] = { neutral_[i], smp_ };
     if (dvalid_) tb[3] = { dtex_, nsmp_ };

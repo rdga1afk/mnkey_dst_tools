@@ -1141,3 +1141,57 @@ bool md_onepass_install_light(md::GroundLiveLightParams& out) {
     out.spec_cube = sr.terrain.KenshiSpecularityCube(); out.spec_smp = sr.terrain.KenshiSpecularitySampler();
     return true;
 }
+
+// The one-pass renderer's water (key "water"): the same program, textures and depth map as the chain's.
+// The one pass has its own instance (the exposed variant).
+static md::WaterLivePass s_water_one;
+static bool WaterOneReady() {
+    static int state = 0;
+    if (state == 0) state = s_water_one.Init(md::GpuDevice::Get().SDLDevice(), md::GpuDevice::Get().Window(), md::KenshiDir(), true) ? 1 : -1;
+    return state > 0;
+}
+// In view: a point of a grid around the camera lies below the water level and inside the frustum.
+bool md_onepass_water_in_view(const MdCamera& cam, float aspect) {
+    if (!g_kenshi_water || !KenshiWaterTexturesReady() || !WaterOneReady()) return false;
+    float fr[16]; cam.FrustumPlanes(aspect, fr);
+    constexpr int N = SceneRender::kWaterMaskN;
+    constexpr float half = SceneRender::kWaterWorldSz, cell = 2.f * half / (N - 1);
+    // the wet points of the grid, found again when the camera has moved 100 m or every 120 frames (streaming): 4096 height lookups cost about 0.5 ms
+    static float wet[N * N][2]; static int n_wet = 0, age = 0; static float at_x = 1e9f, at_z = 1e9f;
+    if (++age > 120 || std::fabs(cam.pos.x - at_x) > 100.f || std::fabs(cam.pos.z - at_z) > 100.f) {
+        age = 0; at_x = cam.pos.x; at_z = cam.pos.z; n_wet = 0;
+        const auto& tq = TerrainQuery::Get();
+        for (int gz = 0; gz < N; ++gz) for (int gx = 0; gx < N; ++gx) {
+            const float wx = at_x - half + cell * gx, wz = at_z - half + cell * gz;
+            float h = 0.f;
+            if (tq.GetHeight(wx, wz, h) && h < kKenshiWaterY) { wet[n_wet][0] = wx; wet[n_wet][1] = wz; ++n_wet; }
+        }
+    }
+    for (int i = 0; i < n_wet; ++i) {
+        bool out = false;
+        for (int p = 0; p < 4 && !out; ++p) out = fr[p * 4] * wet[i][0] + fr[p * 4 + 1] * kKenshiWaterY + fr[p * 4 + 2] * wet[i][1] + fr[p * 4 + 3] < -cell;
+        if (!out) return true;
+    }
+    return false;
+}
+// before the pass that draws the water: the depth map from the opaque depth (camera at the origin, as the chain)
+void md_onepass_water_depth(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* depth, int w, int h, const MdCamera& cam, float aspect) {
+    MdCamera c0 = cam; c0.target = { cam.target.x - cam.pos.x, cam.target.y - cam.pos.y, cam.target.z - cam.pos.z }; c0.pos = { 0.f, 0.f, 0.f };
+    const Mat4 vp = c0.ViewProjMatrix(aspect); const float zero[3] = { 0.f, 0.f, 0.f };
+    s_water_one.BuildDepthMap(cmd, depth, (uint32_t)w, (uint32_t)h, mat4_ptr(vp), zero);
+}
+void md_onepass_water_draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const MdCamera& cam, float aspect, float now_s, float exposure) {
+    const auto& ls = LightSystem::Get(); const auto& sr = SceneRender::Get();
+    md::WaterLiveFrame f;
+    const Mat4 vp = cam.ViewProjMatrix(aspect); memcpy(f.vp, mat4_ptr(vp), 64);
+    f.cam[0] = cam.pos.x; f.cam[1] = cam.pos.y; f.cam[2] = cam.pos.z;
+    f.abs_x = (float)sr.zone_ox * CHUNK_SIZE - sr.tnoff_x; f.abs_z = (float)sr.zone_oz * CHUNK_SIZE - sr.tnoff_z;
+    f.to_sun[0] = -ls.sun_dir.x; f.to_sun[1] = -ls.sun_dir.y; f.to_sun[2] = -ls.sun_dir.z;
+    f.sun_colour[0] = ls.sun_color.x; f.sun_colour[1] = ls.sun_color.y; f.sun_colour[2] = ls.sun_color.z;
+    f.ambient[0] = ls.ambient_color.x; f.ambient[1] = ls.ambient_color.y; f.ambient[2] = ls.ambient_color.z;
+    f.exposure = exposure;
+    f.time_s = now_s; f.water_y = kKenshiWaterY; f.half_size = SceneRender::kWaterWorldSz;
+    f.normal = s_kw_normal.SDLTexture(); f.normal_smp = s_kw_normal.SDLSampler(); f.flow = s_kw_flow.SDLTexture(); f.flow_smp = s_kw_flow.SDLSampler();
+    f.colour = s_kw_colour.SDLTexture(); f.colour_smp = s_kw_colour.SDLSampler();
+    s_water_one.Draw(rp, cmd, f);
+}

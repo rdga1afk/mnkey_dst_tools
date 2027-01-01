@@ -16,7 +16,7 @@ void CountAcquire(bool got);
 bool WaitSwapchain();
 // the NPCs of the normal path: prepare uploads their bones and visible lists into cmd (outside a pass), fill describes the draws
 struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&); };
-void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr);
+void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr, float now_s = 0.f);
 // comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1)
 bool Set(const char* key, float value);
 bool AdaptedLogLum(float& out);   // R14 arm B: log of the adapted luminance kept on the CPU; false when that arm is off

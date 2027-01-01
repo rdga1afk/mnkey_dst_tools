@@ -233,7 +233,7 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                 return true;
             },
             [](void* u, md::npcskin::Frame& f) { static_cast<Npcs*>(u)->self->FillSkinInstances(f); } };
-        onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height(), &hook);
+        onepass::RenderFrame(cam, (float)window_get_width() / (float)window_get_height(), &hook, now_s);
         return;
     }
     if (md::HeatHazePass::Wanted()) md::HeatHazePass::Get().Tick(SkyClouds::WeatherHaze(), -LightSystem::Get().sun_dir.y, SkyClouds::ClockHours());   // DE-338: once per frame, before the first UpscaleActive(); sunDirection.y = to the sun

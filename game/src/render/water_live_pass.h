@@ -19,6 +19,7 @@ struct WaterLiveShaders {
 };
 
 // glue text is built here from the original's path; the original file is only #included, never copied. Returns false (log filled) when a stage does not compile.
-bool CompileWaterLive(const std::string& kenshi_dir, WaterLiveShaders& out, std::string& log);
+// exposed: the one-pass renderer's variant, whose colour is multiplied by md_exposure (the original's water is in the HDR picture that is exposed)
+bool CompileWaterLive(const std::string& kenshi_dir, WaterLiveShaders& out, std::string& log, bool exposed = false);
 
 }   // namespace md

@@ -14,6 +14,7 @@ struct WaterLiveFrame {
     float to_sun[3] = { 0.f, 1.f, 0.f };   // unit vector TOWARD the sun
     float sun_colour[3] = { 1.f, 1.f, 1.f }, ambient[3] = { 0.2f, 0.2f, 0.2f };
     float time_s = 0.f, water_y = 1.495f, half_size = 40000.f;
+    float exposure = 1.f;   // read by the exposed variant only
     SDL_GPUTexture* normal = nullptr; SDL_GPUSampler* normal_smp = nullptr;    // water.png (repeat)
     SDL_GPUTexture* flow = nullptr;   SDL_GPUSampler* flow_smp = nullptr;      // flowmap.png (clamp, whole world)
     SDL_GPUTexture* colour = nullptr; SDL_GPUSampler* colour_smp = nullptr;    // watercolourmap.png (clamp, whole world)
@@ -21,7 +22,7 @@ struct WaterLiveFrame {
 
 class WaterLivePass {
 public:
-    bool Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string& kenshi_dir);   // false + log when the original does not compile or a pipeline fails
+    bool Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string& kenshi_dir, bool exposed = false);   // false + log when the original does not compile or a pipeline fails
     void Shutdown();
     bool Ready() const { return pipe_ != nullptr; }
     // inside the scene render pass (colour + depth bound, depth test on, no depth write): one draw of the two-triangle plane
