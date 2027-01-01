@@ -8,7 +8,9 @@
 #include <sstream>
 #include <monkey_dust/render/prop_mesh.h>
 #include "../../engine/src/render/cgltf.h"
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -72,4 +74,29 @@ TEST(OgreStaticMesh, HairRawExtents) {
         for (const PropVertex& p : v) { const float c[3] = {p.x, p.y, p.z}; for (int k = 0; k < 3; ++k) { lo[k] = std::fmin(lo[k], c[k]); hi[k] = std::fmax(hi[k], c[k]); } }
         std::printf("[HairExtent] %-28s %7.2f %7.2f %7.2f\n", e.path().filename().string().c_str(), hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
     }
+}
+
+// WeldVertices on every map-feature mesh: the same number of indices, every corner reads the same bytes, no two vertices left byte-equal.
+TEST(OgreStaticMesh, WeldKeepsEveryCorner) {
+    ASSERT_FALSE(md::KenshiDir().empty()) << "needs KENSHI_DIR";
+    const std::string text = BuildFeatureScatterText(md::KenshiDir());
+    ASSERT_FALSE(text.empty());
+    std::set<std::string> meshes; std::istringstream in(text); std::string line;
+    while (std::getline(in, line)) { if (line.empty() || line[0] == '#') continue; meshes.insert(line.substr(0, line.find('|'))); }
+    size_t before = 0, after = 0; int loaded = 0; double ms = 0.0;
+    for (const std::string& mp : meshes) {
+        std::vector<PropVertex> v; std::vector<uint32_t> idx;
+        if (!LoadOgreStaticMesh(mp, 0.1f, 0.f, v, idx)) continue;
+        std::vector<PropVertex> w = v; std::vector<uint32_t> wi = idx;
+        const auto t0 = std::chrono::steady_clock::now();
+        WeldVertices(w, wi);
+        ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++loaded; before += v.size(); after += w.size();
+        ASSERT_EQ(wi.size(), idx.size()) << mp;
+        for (size_t k = 0; k < idx.size(); ++k) ASSERT_EQ(std::memcmp(&v[idx[k]], &w[wi[k]], sizeof(PropVertex)), 0) << mp << " corner " << k;
+        std::set<std::string> uniq; for (const PropVertex& x : w) uniq.emplace(reinterpret_cast<const char*>(&x), sizeof x);
+        ASSERT_EQ(uniq.size(), w.size()) << mp;
+    }
+    EXPECT_GT(loaded, 50);
+    std::printf("weld: %d meshes, vertices %zu -> %zu, %.1f ms\n", loaded, before, after, ms);
 }
