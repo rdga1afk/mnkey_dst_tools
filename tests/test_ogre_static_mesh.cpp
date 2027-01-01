@@ -100,3 +100,19 @@ TEST(OgreStaticMesh, WeldKeepsEveryCorner) {
     EXPECT_GT(loaded, 50);
     std::printf("weld: %d meshes, vertices %zu -> %zu, %.1f ms\n", loaded, before, after, ms);
 }
+
+// The texture a map feature takes, per `texture mode`.
+TEST(OgreStaticMesh, FeatureMaterialPerMode) {
+    using M = FeatureMaterial;
+    EXPECT_EQ(FeatureMaterialFor(0, true, true, 1.f, 180).kind, M::OWN);          // UV mapped: its own map; the threshold belongs to foliage only
+    EXPECT_EQ(FeatureMaterialFor(3, true, true, 1.f, 0).kind, M::OWN);            // dual texture: the first map
+    EXPECT_EQ(FeatureMaterialFor(1, true, true, 25.f, 0).kind, M::TRIPLANAR);
+    EXPECT_FLOAT_EQ(FeatureMaterialFor(1, true, true, 25.f, 0).layer, 4.025f);
+    EXPECT_EQ(FeatureMaterialFor(5, true, true, 20.f, 0).kind, M::TRIPLANAR);     // dual triplanar: the first map
+    EXPECT_EQ(FeatureMaterialFor(4, true, true, 1.f, 35).kind, M::OWN_CUT);
+    EXPECT_FLOAT_EQ(FeatureMaterialFor(4, true, true, 1.f, 51).layer, 2.2f);
+    EXPECT_EQ(FeatureMaterialFor(4, true, false, 1.f, 35).kind, M::OWN);          // no normal map: no mask
+    EXPECT_EQ(FeatureMaterialFor(4, true, true, 1.f, 0).kind, M::OWN);            // threshold 0 disables the cut
+    EXPECT_EQ(FeatureMaterialFor(2, true, true, 14.f, 0).kind, M::GENERIC);       // terrain mode
+    EXPECT_EQ(FeatureMaterialFor(0, false, false, 1.f, 0).kind, M::GENERIC);      // no texture map
+}
