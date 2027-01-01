@@ -1256,9 +1256,9 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
             HubSpike::SetTerrainInGbuf(true);   // TERRAIN-mode rocks have no ground program here yet (docs/FAILED_APPROACHES.md): not drawn
             HubLight(dev.SDLDevice(), rp, cmd, mat4_ptr(vp));
             timed(2, [&] { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
-            if (Live().features) timed(2, [&] {   // map features with their own textures (features.dat), with the per-vertex building program; the 300 m of the chain
+            if (Live().features) timed(2, [&] {   // map features with their own textures (features.dat), with the building program in use (per vertex; key hublight 0: their own flat light); 300 m, as the chain
                 const void* vs = nullptr; uint32_t vs_size = 0; GpuPipeline* cut = nullptr; GpuPipeline* p = HubSpike::Override(vs, vs_size, &cut);
-                if (p && vs) FeatureScatterSystem::Get().DrawInstanced(rp, cmd, *p, cut, vs, vs_size, mat4_ptr(vp), abs_cam.pos.x, abs_cam.pos.z, 300.0f, sr.terrain_frustum_planes_);
+                if (p) FeatureScatterSystem::Get().DrawInstanced(rp, cmd, *p, cut, vs, vs_size, mat4_ptr(vp), abs_cam.pos.x, abs_cam.pos.z, 300.0f, sr.terrain_frustum_planes_);
             });
             if (rocks) timed(2, [&] { TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
         };
