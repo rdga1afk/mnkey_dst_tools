@@ -95,5 +95,34 @@ int main() {
         }
         check(diff_ok && stitched, "edge_diff = levels the neighbour is coarser, every node stitched, no skirt");
     }
+    // the replay of the last result (the same leaves in, other fields changed) against a computation from scratch: a camera that walks and stands
+    {
+        bool same = true; int replayed = 0;
+        std::vector<TerrainLodNode> last;
+        for (int step = 0; step < 400; ++step) {
+            const float px = 9647.7f + 3.f * (float)(step / 4), pz = 15038.8f + (float)((step / 40) * 7);
+            std::vector<TerrainLodNode> in;
+            Refine(in, 0, 0, 0, px, pz, 10);
+            for (size_t k = 0; k < in.size(); ++k) { in[k].morph = (float)((step + (int)k) % 7) / 7.f; in[k].y_min = (float)step; in[k].y_max = (float)(step + (int)k); }
+            bool leaves_kept = last.size() == in.size();
+            for (size_t k = 0; leaves_kept && k < in.size(); ++k) leaves_kept = last[k].level == in[k].level && last[k].origin_x == in[k].origin_x && last[k].origin_z == in[k].origin_z;
+            replayed += leaves_kept;
+            last = in;
+            std::vector<TerrainLodNode> a = in; a.resize(md::TerrainLodTree::kMaxNodes);
+            const int na = md::RestrictLodNodes(a.data(), (int)in.size(), md::TerrainLodTree::kMaxNodes, 2);
+            std::vector<TerrainLodNode> other = { in[0] }; other.resize(8);
+            std::vector<TerrainLodNode> b = in; b.resize(md::TerrainLodTree::kMaxNodes);
+            md::RestrictLodNodes(other.data(), 1, 8, 2);   // forget the last selection
+            const int nb = md::RestrictLodNodes(b.data(), (int)in.size(), md::TerrainLodTree::kMaxNodes, 2);
+            same = same && na == nb;
+            for (int k = 0; same && k < na; ++k) {
+                const TerrainLodNode &p = a[k], &q = b[k];
+                same = p.origin_x == q.origin_x && p.origin_z == q.origin_z && p.size == q.size && p.morph == q.morph && p.level == q.level && p.y_min == q.y_min && p.y_max == q.y_max
+                    && p.skirt_depth == q.skirt_depth && p.stitched == q.stitched && std::equal(p.edge_diff, p.edge_diff + 4, q.edge_diff);
+            }
+        }
+        check(same && replayed > 100, "replayed results equal computed ones");
+        std::printf("replayed %d of 400 selections\n", replayed);
+    }
     return fails ? 1 : 0;
 }

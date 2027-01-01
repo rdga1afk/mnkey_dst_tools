@@ -186,9 +186,42 @@ int g_baked = 0;
 long g_stat_live = 0, g_stat_coarse = 0, g_stat_want[5] = {};
 double g_stat_live_area = 0.0;
 
-int FindTile(int c, const md::TerrainLodNode& n) {
+// the slots of a class chained by (origin, size): a search a node a class a frame over up to 1200 slots took 4-11 % of the render thread
+constexpr int kTileHash = 4096;
+int16_t g_tile_head[5][kTileHash], g_tile_next[5][2048];
+bool g_tile_in[5][2048];
+uint32_t TileHash(float ox, float oz, float size) {
+    uint32_t a, b, c; std::memcpy(&a, &ox, 4); std::memcpy(&b, &oz, 4); std::memcpy(&c, &size, 4);
+    return ((a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du)) >> 20;
+}
+void SetSlot(int c, int layer, const TileSlot& v) {
+    static const bool init = [] { std::memset(g_tile_head, 0xff, sizeof(g_tile_head)); return true; }();
+    (void)init;
+    if (g_tile_in[c][layer]) {
+        const TileSlot& o = g_slot[c][layer];
+        for (int16_t* at = &g_tile_head[c][TileHash(o.ox, o.oz, o.size)]; *at >= 0; at = &g_tile_next[c][*at])
+            if (*at == layer) { *at = g_tile_next[c][layer]; break; }
+    }
+    g_slot[c][layer] = v;
+    int16_t& head = g_tile_head[c][TileHash(v.ox, v.oz, v.size)];
+    g_tile_next[c][layer] = head; head = (int16_t)layer; g_tile_in[c][layer] = true;
+}
+int FindTileLinear(int c, const md::TerrainLodNode& n) {
     for (int i = 0; i < g_tc[c].used; ++i) if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size) return i;
     return -1;
+}
+int FindTile(int c, const md::TerrainLodNode& n) {
+    if (g_tc[c].used == 0) return -1;
+    int found = -1;   // the lowest matching slot, as the linear search returned
+    for (int i = g_tile_head[c][TileHash(n.origin_x, n.origin_z, n.size)]; i >= 0; i = g_tile_next[c][i])
+        if (g_slot[c][i].ox == n.origin_x && g_slot[c][i].oz == n.origin_z && g_slot[c][i].size == n.size && (found < 0 || i < found)) found = i;
+    static const bool check = getenv("MD_ONEPASS_FINDCHECK") != nullptr;   // test: both searches for every call
+    if (check) {
+        static uint64_t calls = 0, differ = 0;
+        differ += FindTileLinear(c, n) != found;
+        if (++calls % 100000 == 0) fprintf(stderr, "[onepass] findcheck: %llu calls, %llu differ\n", (unsigned long long)calls, (unsigned long long)differ);
+    }
+    return found;
 }
 
 // the node's mesh from above into rows [y0, y1) of one mip of its layer: the vertex program's inputs are exactly the live ones (same heights, normals, stitching)
@@ -247,7 +280,7 @@ bool ContinueStrips(SDL_GPUCommandBuffer* cmd, const md::TerrainLodNode* nodes, 
         if (g_job.row >= side) { g_job.row = 0; ++g_job.level; }
     }
     if (g_job.level >= t.levels) {
-        g_slot[g_job.cls][g_job.layer] = { g_job.ox, g_job.oz, g_job.size, g_tile_frame };
+        SetSlot(g_job.cls, g_job.layer, { g_job.ox, g_job.oz, g_job.size, g_tile_frame });
         g_job.active = false;
         ++g_baked;
         g_node_tile[i].cls = (uint8_t)g_job.cls; g_node_tile[i].layer = (uint16_t)g_job.layer; g_node_tile[i].live = false; g_node_tile[i].coarse = false;
@@ -344,11 +377,11 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
         if (layer < 0) continue;
         TileClass& t = g_tc[got];
         if (by_rows && TileTexels(t.side) > budget) {
-            g_slot[got][layer] = { n.origin_x, n.origin_z, -1.f, g_tile_frame };   // reserved: not found until complete
+            SetSlot(got, layer, { n.origin_x, n.origin_z, -1.f, g_tile_frame });   // reserved: not found until complete
             g_job = { true, g_node_tile[i].cliff, got, layer, 0, 0, n.origin_x, n.origin_z, n.size };
             continue;
         }
-        g_slot[got][layer] = { n.origin_x, n.origin_z, n.size, g_tile_frame };
+        SetSlot(got, layer, { n.origin_x, n.origin_z, n.size, g_tile_frame });
         BakeTile(cmd, n, i, g.groups[want_list[w].group], t, layer, g_node_tile[i].cliff);
         ++g_baked;
         credit -= TileTexels(t.side);

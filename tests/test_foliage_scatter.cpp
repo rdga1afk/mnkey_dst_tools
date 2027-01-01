@@ -304,3 +304,25 @@ TEST(FoliageScatter, ScanGrassSpriteTrim) {
         printf("[GrassTrim] %s %dx%d: opaque %.1f%% of the card at 0.6, hull %zu verts %.1f%%, <=8 verts %.1f%% (%zu)\n", s.c_str(), w, h, 100.0 * opaque0 / ((double)w * h), hull.size(), 100.0 * Area(hull), 100.0 * Area(poly), poly.size());
     }
 }
+
+// The painted overlay of 20 zones round the Hub, byte for byte: the sums were taken from the code that computed every noise value of every pixel (before 01.01.2027).
+TEST(FoliageScatter, PaintedZonesStayByteForByte) {
+    const char* kd = std::getenv("KENSHI_DIR");
+    if (!kd || !*kd || !std::filesystem::exists(std::string(kd) + "/data/gamedata.base")) GTEST_SKIP() << "needs a Kenshi install (KENSHI_DIR), run from the repo root";
+    md::fcs::Install inst(kd); md::fcs::LoadOrder order; md::fcs::Error e; md::fcs::GameDataContainer data;
+    ASSERT_TRUE(inst.LoadOrderFor(order, e) && data.Load(order, e)) << e.Message();
+    Foliage f = LoadFoliage(data);
+    static const uint64_t kSums[20] = { 0xae4b89c915932569ull, 0xb65ec4de961dab64ull, 0xe9200d8328b98618ull, 0xea9c2618ba7f13c5ull, 0x6bb3565c467a2f8full, 0x8700633fc19b9ceeull, 0xc8f2744b707b430full, 0x295e0abfb83d09a5ull, 0x20b7329474fdf135ull, 0x6db819393c277b3dull, 0x543154bb8f53ad8aull, 0xaa2677341900b0f6ull, 0x1013fc7afa0d56cdull, 0x8e113aa3bd194affull, 0x57e92dc48bdf504bull, 0x88b17fe5bad89de7ull, 0x3884c27890147038ull, 0x45d64102d0087608ull, 0x7f544bfbf4a5675ull, 0xfd1f775eafcf13c2ull };
+    int at = 0, painted = 0;
+    for (int zz = 30; zz <= 33; ++zz)
+        for (int zx = 18; zx <= 22; ++zx, ++at) {
+            std::vector<uint8_t> ov; std::string err;
+            ASSERT_TRUE(PaintZoneOverlay(kd, f, zx, zz, ov, err)) << err;
+            uint64_t h = 1469598103934665603ull; size_t green = 0;
+            for (size_t i = 0; i < ov.size(); ++i) { h = (h ^ ov[i]) * 1099511628211ull; if (i % 4 == 0 && ov[i]) ++green; }
+            if (green) ++painted;
+            EXPECT_EQ(h, kSums[at]) << "zone " << zx << "," << zz << " sum 0x" << std::hex << h << "ull";
+        }
+    EXPECT_GE(painted, 10) << "zones with any painted pixel";
+}
+
