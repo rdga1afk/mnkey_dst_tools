@@ -3,6 +3,7 @@
 #include <monkey_dust/render/kenshi_sky.h>
 #include "game_common.h"
 #include "slice_game.h"
+#include "exit_log.h"
 #include <monkey_dust/io/data_files.h>
 #include <cstdio>
 
@@ -101,6 +102,9 @@ int main(int argc, char** argv)
 
     const bool fps_log = getenv("MD_FPS_LOG") != nullptr;   // frames a second and the longest frame, printed every 5 s (fan / frame-cap checks in the normal game)
     double fps_t0 = 0, fps_last = 0, fps_max_ms = 0; int fps_n = 0;
+    md::exitlog::Install();
+    const char* exit_reason = "quit event";   // the loop condition; Esc names itself below
+    long frames = 0;
     while (!input_should_quit())
     {
         // Software frame cap — prevents GPU/CPU spinning even if vsync is delayed.
@@ -118,6 +122,7 @@ int main(int argc, char** argv)
         {
             SDL_Event _ev;
             while (SDL_PollEvent(&_ev)) {
+                md::exitlog::Event(_ev);
                 if (DynresCameraInput(_ev)) g_dynres_input_event = true;
 #ifdef MONKEY_DUST_EDITOR
                 ImGui_ImplSDL3_ProcessEvent(&_ev);
@@ -188,7 +193,7 @@ int main(int argc, char** argv)
         // Escape: close world map first, then quit
         if (input_key_pressed(KEY_ESCAPE)) {
             if (WorldMapUI::Get().IsOpen()) WorldMapUI::Get().Close();
-            else break;
+            else { exit_reason = "Esc"; break; }
         }
 
         if (WorldMapUI::Get().IsOpen()) {
@@ -314,6 +319,7 @@ int main(int argc, char** argv)
         RenderFrame(camera, gs, player_entity, cam_x, cam_z, g_cam_az, logic_accum, now_s, dt, paused);
         RenderDocHook_EndFrame();
         FS_END("RenderTotal");
+        md::exitlog::Frame(++frames);
         if (fps_log) {
             const double t = (double)SDL_GetTicksNS() * 1e-9;
             if (fps_t0 == 0) { fps_t0 = fps_last = t; }
@@ -322,6 +328,7 @@ int main(int argc, char** argv)
         }
     }  // while (!input_should_quit())
 
+    md::exitlog::Loop(exit_reason, frames);
     ShutdownGame(player_entity);
     return 0;
 }
