@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/stat.h>
+#include <time.h>
 
 namespace {
 
@@ -11,6 +13,15 @@ constexpr const char* kSeqPath    = "tmp_/game_cmd/cmd.seq";
 constexpr const char* kCmdPath    = "tmp_/game_cmd/cmd.lua";
 constexpr const char* kResultTmp  = "tmp_/game_cmd/result.json.tmp";
 constexpr const char* kResultPath = "tmp_/game_cmd/result.json";
+
+// When this process started: a command file written before it was meant for an earlier game.
+const timespec s_born = [] { timespec t{}; clock_gettime(CLOCK_REALTIME, &t); return t; }();
+
+bool WrittenBeforeUs(const char* path) {
+    struct stat st{};
+    if (stat(path, &st) != 0) return false;
+    return st.st_mtim.tv_sec < s_born.tv_sec || (st.st_mtim.tv_sec == s_born.tv_sec && st.st_mtim.tv_nsec < s_born.tv_nsec);
+}
 
 // Reads a small integer from a text file. Returns 0 if the file doesn't
 // exist or is empty (0 is never a valid sender-assigned seq — senders start
@@ -37,6 +48,11 @@ void GameCmdFile_Poll() {
         snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p %s", kDir);
         system(mkdir_cmd);
         s_dir_ready = true;
+        const long old = ReadSeqFile(kSeqPath);   // a left-over command (a driven run's last «press Esc») must not reach this game
+        if (old > 0 && WrittenBeforeUs(kSeqPath)) {
+            s_last_seq = old;
+            fprintf(stderr, "[cmd] command %ld in %s was written before this game started: ignored\n", old, kDir);
+        }
     }
 
     long seq = ReadSeqFile(kSeqPath);
@@ -56,6 +72,7 @@ void GameCmdFile_Poll() {
     s_cmd_buf[nread] = '\0';
     fclose(cf);
 
+    fprintf(stderr, "[cmd] command %ld from %s: %.80s\n", seq, kDir, s_cmd_buf);
     char err[400] = {};
     bool ok = LuaSystem::Get().Exec(s_cmd_buf, err, sizeof(err));
     s_last_seq = seq;
