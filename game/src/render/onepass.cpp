@@ -57,7 +57,7 @@ struct FragU { float to_sun[4], sun_col[4], amb_col[4], cam_pos[4], tile[4], til
 
 struct State {
     SDL_GPUTexture* small_aa = nullptr;   // scale < 1: the scene target after FXAA, what the upscale reads
-    GpuPipeline hub_lit, hub_lit_cut, hub_vl, hub_vl_cut; int hub_lit_state = 0, hub_vl_state = 0; GpuPipeline::Desc hub_desc;
+    GpuPipeline hub_lit, hub_lit_cut, hub_vl, hub_vl_cut, hub_vl_back, hub_back; int feat_n = 0; long long feat_tris = 0; int hub_lit_state = 0, hub_vl_state = 0; GpuPipeline::Desc hub_desc;
     GpuPipeline terrain, hub, hub_cut, sky, skydome, wfog_sky, copy, prepass, count, fxaa;
     md::BiomeLayerArrays arrays;
     const md::BiomeLayerSet* ground = nullptr;
@@ -497,6 +497,7 @@ void InitPipelines(SDL_GPUDevice* dev) {
     h.vert_uniform_bufs = 1; h.frag_uniform_bufs = 1; h.frag_samplers = 3;
     g.hub_desc = h;
     if (!g.hub.Create(h)) fprintf(stderr, "[onepass] ERROR building pipeline\n");
+    { GpuPipeline::Desc hb = h; hb.raster.cull_back = true; if (!g.hub_back.Create(hb)) fprintf(stderr, "[onepass] ERROR culled building pipeline\n"); }   // map features
     {   // R13: cut-outs (MD_ONEPASS_ALPHA=1); without it every building part is solid
         GpuPipeline::Desc hc = h;
         hc.frag_path = "shaders/onepass_hub_cut.frag"; hc.frag_samplers = 4;
@@ -1002,6 +1003,7 @@ void HubLight(SDL_GPUDevice* dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* c
             h.vert_path = "onepass_hub_vl"; h.vert_spv_path = vs; h.vert_samplers = 4;
             h.frag_path = k == 0 ? "onepass_hub_vl_px" : "onepass_hub_vl_cut"; h.frag_spv_path = spv; h.frag_samplers = k == 0 ? 3 : 4; h.frag_uniform_bufs = 1;
             ok = spv && (k == 0 ? g.hub_vl : g.hub_vl_cut).Create(h);
+            if (ok && k == 0) { h.raster.cull_back = true; ok = g.hub_vl_back.Create(h); }   // map features (the install culls their back faces)
         }
         g.hub_vl_state = ok ? 1 : -1;
         if (!ok) fprintf(stderr, "[onepass] ERROR per-vertex building pipelines\n");
@@ -1256,9 +1258,10 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
             HubSpike::SetTerrainInGbuf(true);   // TERRAIN-mode rocks have no ground program here yet (docs/FAILED_APPROACHES.md): not drawn
             HubLight(dev.SDLDevice(), rp, cmd, mat4_ptr(vp));
             timed(2, [&] { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
+            g.feat_n = 0; g.feat_tris = 0;
             if (Live().features) timed(2, [&] {   // map features with their own textures (features.dat), with the building program in use (per vertex; key hublight 0: their own flat light); 300 m, as the chain
                 const void* vs = nullptr; uint32_t vs_size = 0; GpuPipeline* cut = nullptr; GpuPipeline* p = HubSpike::Override(vs, vs_size, &cut);
-                if (p) FeatureScatterSystem::Get().DrawInstanced(rp, cmd, *p, cut, vs, vs_size, mat4_ptr(vp), abs_cam.pos.x, abs_cam.pos.z, 300.0f, sr.terrain_frustum_planes_);
+                if (p) g.feat_n = FeatureScatterSystem::Get().DrawInstanced(rp, cmd, p == &g.hub_vl ? g.hub_vl_back : p == &g.hub ? g.hub_back : *p, *p, cut, vs, vs_size, mat4_ptr(vp), abs_cam.pos.x, abs_cam.pos.z, 300.0f, sr.terrain_frustum_planes_, &g.feat_tris);
             });
             if (rocks) timed(2, [&] { TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
         };
@@ -1361,7 +1364,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     g.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - wait_ms;
     if (++g.frames % 100 == 0) {
         const TownBuildings::Stats& ts = TownBuildings::Get().stats();
-        fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld ground groups %d biomes max %d\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles, g.ngroups, g.group_biomes_max);
+        fprintf(stderr, "[onepass] rung %d layers %d cpu_ms %.2f nodes %d building draws %d tris %lld ground groups %d biomes max %d features %d tris %lld\n", rung, Layers(), g.cpu_ms / 100.0, nodes, ts.draws, (long long)ts.triangles, g.ngroups, g.group_biomes_max, g.feat_n, g.feat_tris);
         fprintf(stderr, "[onepass] cpu split: tiles %.2f grass %.2f town %.2f npc %.2f rest %.2f\n", split_ms[0] / 100.0, split_ms[1] / 100.0, split_ms[2] / 100.0, split_ms[3] / 100.0,
                 (g.cpu_ms - split_ms[0] - split_ms[1] - split_ms[2] - split_ms[3]) / 100.0);
         for (double& v : split_ms) v = 0.0;
