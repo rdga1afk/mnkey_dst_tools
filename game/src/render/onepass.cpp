@@ -7,6 +7,7 @@
 #include "town_foliage.h"
 #include "horizon_cull.h"
 #include "town_buildings.h"
+#include <monkey_dust/world/feature_scatter.h>
 #include "npc_skin_live.h"
 #include <monkey_dust/nav/nav_world.h>
 #include "ground_live_driver.h"
@@ -147,12 +148,12 @@ void ExposureMeasure(SDL_GPUDevice* dev, SDL_GPUTexture* picture, int w, int h) 
 }
 
 // the switches a running game can change (md.onepass_set, comparisons in blocks); the starting values come from the variables
-struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; bool hublight; int hubvlight; float white; bool merge; bool ui; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
+struct LiveSwitches { float near_live; bool vlight, grass; int aa; bool expo; int sky; int rocks; bool npc; float scale; bool water; bool wfog; float wfog_test; bool hublight; int hubvlight; float white; bool merge; bool ui; bool features; };   // aa: 0 off, 1 CMAA 2, 2 FXAA; sky: 0 flat colour, 1 install sky (alpha 0), 2 its dome in the luminance measure
 LiveSwitches& Live() {
     static LiveSwitches s = [] {
         const char* n = getenv("MD_ONEPASS_NEARLIVE");
         const char* a = getenv("MD_ONEPASS_AA");
-        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f, Flag("MD_ONEPASS_HUBLIGHT"), 1, 0.f, Flag("MD_ONEPASS_MERGE"), Flag("MD_ONEPASS_UI") };
+        return LiveSwitches{ n ? (float)atof(n) : 0.f, Flag("MD_ONEPASS_GRASSVLIGHT"), Flag("MD_ONEPASS_GRASS"), !a || !strcmp(a, "0") ? 0 : !strcmp(a, "fxaa") ? 2 : 1, Flag("MD_ONEPASS_EXPO"), getenv("MD_ONEPASS_SKY") ? atoi(getenv("MD_ONEPASS_SKY")) : 0, getenv("MD_ONEPASS_ROCKS") ? atoi(getenv("MD_ONEPASS_ROCKS")) : 0, Flag("MD_ONEPASS_NPC"), getenv("MD_ONEPASS_SCALE") ? (float)atof(getenv("MD_ONEPASS_SCALE")) : 1.f, Flag("MD_ONEPASS_WATER"), Flag("MD_ONEPASS_WFOG"), 0.f, Flag("MD_ONEPASS_HUBLIGHT"), 1, 0.f, Flag("MD_ONEPASS_MERGE"), Flag("MD_ONEPASS_UI"), Flag("MD_ONEPASS_FEATURES") };
     }();
     return s;
 }
@@ -870,10 +871,10 @@ void DrawTerrain(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const float* 
 void PrintSettings(int rung) {
     static const char* keys[][2] = { {"tilecaps", "MD_ONEPASS_TILECAPS"}, {"tiledens", "MD_ONEPASS_TILEDENS"}, {"budget", "MD_ONEPASS_BUDGET"}, {"owndef", "MD_ONEPASS_OWNDEF"}, {"fif", "MD_ONEPASS_FIF"},
         {"scale", "MD_ONEPASS_SCALE"} };
-    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT", "MD_ONEPASS_MERGE", "MD_ONEPASS_UI" };
+    static const char* shown[] = { "MD_ONEPASS_NEARLIVE", "MD_ONEPASS_AA", "MD_ONEPASS", "MD_ONEPASS_FULL", "MD_ONEPASS_RUNG", "MD_ONEPASS_TILES", "MD_ONEPASS_ALPHA", "MD_ONEPASS_GRASS", "MD_ONEPASS_GRASSVLIGHT", "MD_ONEPASS_LAYERS", "MD_ONEPASS_EXPO", "MD_ONEPASS_SKY", "MD_ONEPASS_ROCKS", "MD_ONEPASS_NPC", "MD_ONEPASS_WATER", "MD_ONEPASS_WFOG", "MD_ONEPASS_HUBLIGHT", "MD_ONEPASS_MERGE", "MD_ONEPASS_UI", "MD_ONEPASS_FEATURES" };
     const LiveSwitches& live = Live();
     std::string line = "[onepass] settings: rung=" + std::to_string(rung) + " layers=" + std::to_string(Layers()) + " tiles=" + std::to_string(Tiles()) + " cutouts=" + std::to_string(AlphaTest())
-        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight) + " merge=" + std::to_string(live.merge) + " ui=" + std::to_string(live.ui);
+        + " grass=" + std::to_string(live.grass) + " grassvlight=" + std::to_string(live.vlight) + " nearlive=" + std::to_string((int)live.near_live) + " aa=" + (live.aa == 0 ? "-" : live.aa == 2 ? "fxaa" : "cmaa") + " expo=" + std::to_string(Expo()) + " sky=" + std::to_string(live.sky) + " rocks=" + std::to_string(live.rocks) + " npc=" + std::to_string(live.npc) + " water=" + std::to_string(live.water) + " wfog=" + std::to_string(live.wfog) + " hublight=" + std::to_string(live.hublight) + " hubvlight=" + std::to_string(live.hubvlight) + " merge=" + std::to_string(live.merge) + " ui=" + std::to_string(live.ui) + " features=" + std::to_string(live.features);
     for (const auto& k : keys) { const char* e = getenv(k[1]); line += std::string(" ") + k[0] + "=" + (e && e[0] ? e : "-"); }
     for (char** v = environ; *v; ++v) {   // every other one-pass variable that is set
         if (strncmp(*v, "MD_ONEPASS", 10) != 0) continue;
@@ -918,6 +919,7 @@ bool Set(const char* key, float v) {
     else if (!strcmp(key, "hublight")) s.hublight = v != 0.f;
     else if (!strcmp(key, "merge")) s.merge = v != 0.f;
     else if (!strcmp(key, "ui")) s.ui = v != 0.f;
+    else if (!strcmp(key, "features")) s.features = v != 0.f;
     else if (!strcmp(key, "hubvlight")) s.hubvlight = v != 0.f ? 1 : 0;
     else if (!strcmp(key, "white")) s.white = v;
     else if (!strcmp(key, "scale") && v >= 0.5f && v <= 1.f) s.scale = v;
@@ -1254,6 +1256,10 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
             HubSpike::SetTerrainInGbuf(true);   // TERRAIN-mode rocks have no ground program here yet (docs/FAILED_APPROACHES.md): not drawn
             HubLight(dev.SDLDevice(), rp, cmd, mat4_ptr(vp));
             timed(2, [&] { TownBuildings::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
+            if (Live().features) timed(2, [&] {   // map features with their own textures (features.dat), with the per-vertex building program; the 300 m of the chain
+                const void* vs = nullptr; uint32_t vs_size = 0; GpuPipeline* p = HubSpike::Override(vs, vs_size);
+                if (p && vs) FeatureScatterSystem::Get().DrawInstanced(rp, cmd, *p, vs, vs_size, mat4_ptr(vp), abs_cam.pos.x, abs_cam.pos.z, 300.0f, sr.terrain_frustum_planes_);
+            });
             if (rocks) timed(2, [&] { TownFoliage::Get().Draw(rp, cmd, mat4_ptr(vp), sun, abs_cam.pos.x, abs_cam.pos.z, sr.terrain_frustum_planes_); });
         };
         if (rung >= 3) buildings();

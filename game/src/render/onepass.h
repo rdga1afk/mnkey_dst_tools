@@ -21,7 +21,7 @@ bool WaitSwapchain();
 struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&);
     void (*ui_prepare)(void*, SDL_GPUCommandBuffer*); void (*ui_draw)(void*, SDL_GPUCommandBuffer*, SDL_GPURenderPass*); };
 void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr, float now_s = 0.f);
-// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1), "ui"
+// comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1), "ui", "features" (map features with their own textures)
 bool Set(const char* key, float value);
 bool AdaptedLogLum(float& out);   // R14 arm B: log of the adapted luminance kept on the CPU; false when that arm is off
 void ReportSettings();   // prints the "[onepass] settings:" line with the values in use now

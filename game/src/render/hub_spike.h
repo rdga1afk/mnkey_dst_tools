@@ -42,6 +42,7 @@ public:
     static void SetVariant(int v) { variant_ = v; }
     static bool Instanced() { return instanced_; }
     static void SetOverride(GpuPipeline* p, GpuPipeline* cut = nullptr, const void* vs_block = nullptr, uint32_t vs_size = 0) { override_ = p; override_cut_ = cut; override_vs_ = vs_block; override_vs_size_ = vs_size; }   // DE-395 onepass: the instanced path draws with this pipeline (3 samplers, no sun push); cut: the one for cut-out batches (4th sampler: the normal map)
+    static GpuPipeline* Override(const void*& vs_block, uint32_t& vs_size) { vs_block = override_vs_; vs_size = override_vs_size_; return override_; }
     static void SetTerrainInGbuf(bool on) { terrain_in_gbuf_ = on; }   // set by the frame each frame: while on, Draw skips the terrain batches (DrawGbuf draws them)
     void DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, const float* vp16, float cam_x, float cam_z, const float* frustum16);
     static void SetOcclusion(bool on) { occlusion_ = on; }   // cull spheres hidden behind the depth of a frame kLatency frames ago (HzbPass), default on (owner 17.10, #119)
