@@ -11,6 +11,8 @@ extern const char* const md_build_title;   // generated at build time: cmake/bui
 float s_overlay_top = 0.f;
 #endif
 
+void md_place_window_on_largest_display(bool fullscreen, bool smallest, int& w, int& h);   // scripting/lua_scenario_api_clock.cpp
+
 // ─── InitGame ────────────────────────────────────────────────────────────────
 // One-shot init: platform, GPU, systems, ECS player entity.
 // All heavy singletons are initialised here before the game loop.
@@ -111,6 +113,11 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     SplashScreen::Get().Init(md::GpuDevice::Get().SDLDevice());
     SplashScreen::Get().Present();
     SDL_ShowWindow(_wnd::ptr());
+    if (const char* e = getenv("MD_LARGEST_DISPLAY"); e && e[0] == '1') {   // scripts: borderless on the larger monitor (the owner's is 1920x1080); the owner's own start does not set it
+        int w = 0, h = 0;
+        md_place_window_on_largest_display(true, false, w, h);
+        fprintf(stderr, "[window] %dx%d\n", w, h);
+    }
     window_set_vsync(0);  // mailbox (supported on ANV); vsync FIFO has tearing bug on Intel
     // LoadFromCfg BEFORE Init() -- Init() reads cfg_worker_override_ to size
     // the worker pool. Was implemented but never wired up (dead code path);

@@ -90,10 +90,8 @@ int l_md_clock_probe(lua_State* L) {
 // run's resolution depended on desktop state. This moves the window to the display with the largest area, maximizes it (or, with
 // fullscreen=true, makes it borderless fullscreen at the display's native size), waits for the WM, and refreshes the window-size cache
 // that scenario rendering reads (window_begin_frame is not called in scenario mode).
-int l_md_place_window_on_largest_display(lua_State* L) {
+void md_place_window_on_largest_display(bool fullscreen, bool smallest, int& w, int& h) {
     SDL_Window* win = _wnd::ptr();
-    const bool fullscreen = lua_toboolean(L, 1) != 0;
-    const bool smallest = lua_toboolean(L, 2) != 0;   // measurement option (A4): the laptop panel (1366x768) instead of the external monitor
     int cnt = 0;
     SDL_DisplayID* ds = SDL_GetDisplays(&cnt);
     SDL_Rect best{0, 0, 0, 0};
@@ -104,7 +102,7 @@ int l_md_place_window_on_largest_display(lua_State* L) {
         if (ok && (best.w == 0 || (smallest ? (int64_t)r.w * r.h < (int64_t)best.w * best.h : (int64_t)r.w * r.h > (int64_t)best.w * best.h))) { best = r; best_id = ds[i]; }
     }
     SDL_free(ds);
-    int w = 0, h = 0;
+    w = 0; h = 0;
     if (win && best.w > 0) {
         // Few, ordered window operations: the earlier sequence (fullscreen off, restore, position, size, fullscreen on) made SDL's X11 backend
         // recurse without end (SDL_SyncWindow <-> event handling, 1600+ frames, seen in gdb) and either hang or overflow the stack (#136).
@@ -140,6 +138,11 @@ int l_md_place_window_on_largest_display(lua_State* L) {
         _wnd::width() = w;
         _wnd::height() = h;
     }
+}
+
+int l_md_place_window_on_largest_display(lua_State* L) {
+    int w = 0, h = 0;
+    md_place_window_on_largest_display(lua_toboolean(L, 1) != 0, lua_toboolean(L, 2) != 0, w, h);   // 2nd: measurement option (A4), the laptop panel instead of the external monitor
     lua_pushinteger(L, w);
     lua_pushinteger(L, h);
     return 2;
