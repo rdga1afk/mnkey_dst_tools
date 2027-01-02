@@ -50,11 +50,12 @@ void Replace(std::string& s, const char* key, const std::string& v) { s.replace(
 }   // namespace
 
 // Our own glue (no Kenshi text): scene depth -> distance from the camera / farClip, the quantity the original's deferred pass writes into its depth target.
+// uv.y = 0 is the bottom of the screen (clip -1), texture row 0 its top: the depth is read at 1 - uv.y.
 const char* const kWaterDepthVert = "struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "VO main(uint id : SV_VertexID) { VO o; float2 p = float2((id << 1) & 2, id & 2); o.uv = p; o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); return o; }\n";
 const char* const kWaterDepthFrag = "uniform float4x4 invVP;\nuniform float4 camFar;\nuniform sampler2D depthTex : register(s0);\n"
     "struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
-    "float4 main(VO i) : SV_Target { float z = tex2D(depthTex, i.uv).r; float4 w = mul(invVP, float4(i.uv.x * 2.0 - 1.0, i.uv.y * 2.0 - 1.0, z, 1.0));\n"
+    "float4 main(VO i) : SV_Target { float z = tex2D(depthTex, float2(i.uv.x, 1.0 - i.uv.y)).r; float4 w = mul(invVP, float4(i.uv.x * 2.0 - 1.0, i.uv.y * 2.0 - 1.0, z, 1.0));\n"
     "  return float4(length(w.xyz / w.w - camFar.xyz) / camFar.w, 0.0, 0.0, 1.0); }\n";
 
 bool CompileWaterLive(const std::string& kd, WaterLiveShaders& out, std::string& log, bool exposed) {
