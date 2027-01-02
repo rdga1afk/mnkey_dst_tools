@@ -188,19 +188,22 @@ bool GroundPoint(const MdCamera& camera, const float o[3], const float d[3], flo
     return true;
 }
 
-// the chain's path: the install navmesh, points in the squad's metres. A goal outside the loaded tiles (no polygon) is walked towards in steps: the tiles follow the camera.
+// path search steps the chain may take in one tick: a number, never a time, so that a replay is the same on every machine. DEVIATION: the original searches on a
+// thread of its own. A way of 1.3 km takes about 22000 steps.
+constexpr int kPathStepsPerTick = 1024;
+// the chain's path: the install navmesh, points in the squad's metres, searched in parts (busy while it is not done). A goal outside the loaded tiles (no polygon) is walked towards in steps: the tiles follow the camera.
 int AiPath(void*, const float* from, const float* to, float (*out)[3], int max, bool& busy, md::ai::PathEnd& end) {
     float ax, az, bx, bz; ToAbs(from[0], from[2], ax, az); ToAbs(to[0], to[2], bx, bz);
     float pts[md::world::kSliceMaxWaypoints * 3]; int n = 0; bool complete = false;
     if (max > md::world::kSliceMaxWaypoints) max = md::world::kSliceMaxWaypoints;
     auto& nav = md::nav::NavWorld::Get();
     end = md::ai::PathEnd::kGoal;
-    if (!nav.FindPath(ax, az, bx, bz, pts, max, &n, &complete, &busy)) {
+    if (!nav.FindPathSliced(ax, az, bx, bz, pts, max, &n, &complete, &busy)) {
         const float dx = bx - ax, dz = bz - az, dist = std::sqrt(dx * dx + dz * dz);
         bool found = false;
         for (const float step : {400.f, 200.f, 100.f, 50.f}) {
             if (busy || step >= dist) continue;
-            if ((found = nav.FindPath(ax, az, ax + dx / dist * step, az + dz / dist * step, pts, max, &n, &complete, &busy))) break;
+            if ((found = nav.FindPathSliced(ax, az, ax + dx / dist * step, az + dz / dist * step, pts, max, &n, &complete, &busy))) break;
         }
         if (!found) return 0;
         end = md::ai::PathEnd::kShort;
@@ -294,7 +297,7 @@ void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float&
         if (in.lmb_click) { const int i = PickChar(o, d); if (i >= 0) s_squad.Click(i, in.shift); }
         else { float gx, gz; if (GroundPoint(camera, o, d, gx, gz)) OrderMoveTo(gx, gz, in.shift); }
     }
-    if (AiOn()) { AiOrigin(); md::ai::PathFn path; path.find = AiPath; s_ai.Tick(s_squad, path); }
+    if (AiOn()) { AiOrigin(); md::nav::NavWorld::Get().NewPathTick(kPathStepsPerTick); md::ai::PathFn path; path.find = AiPath; s_ai.Tick(s_squad, path); }
     md::world::SliceTick(s_squad, dt);
     for (int i = 0; i < s_squad.n; ++i) s_squad.c[i].pos[1] = Ground(s_squad.c[i].pos[0], s_squad.c[i].pos[2], s_squad.c[i].pos[1]);
     if (AiOn()) s_ai.AfterStep(s_squad, dt);   // after the ground snap: the walk reads where the body really is

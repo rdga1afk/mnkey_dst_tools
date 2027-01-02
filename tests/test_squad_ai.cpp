@@ -25,6 +25,17 @@ int TenMetres(void* ctx, const float* from, const float* to, float (*out)[3], in
     end = far ? p.end : md::ai::PathEnd::kGoal;
     return 1;
 }
+struct Slow { int wait = 30, left = 30, answers = 0; };
+int SlowSearch(void* ctx, const float* from, const float* to, float (*out)[3], int, bool& busy, md::ai::PathEnd& end) {   // every path takes 30 asks
+    Slow& s = *static_cast<Slow*>(ctx);
+    busy = --s.left > 0;
+    if (busy) return 0;
+    s.left = s.wait; ++s.answers;
+    const bool far = to[0] - from[0] > 10.f;
+    out[0][0] = far ? from[0] + 10.f : to[0]; out[0][1] = to[1]; out[0][2] = to[2];
+    end = far ? md::ai::PathEnd::kCut : md::ai::PathEnd::kGoal;
+    return 1;
+}
 int NoWay(void*, const float*, const float*, float (*)[3], int, bool& busy, md::ai::PathEnd&) { busy = false; return 0; }
 
 struct Rig {
@@ -103,6 +114,21 @@ TEST(SquadAi, PathInPartsReachesTheGoal) {
         EXPECT_GE(parts.asked, 8);
         EXPECT_EQ(r.ai->Tasks(0).TaskSerial(), 1);
     }
+}
+
+TEST(SquadAi, PathSearchOverManyTicksIsWaitedFor) {   // the search runs in parts: the character stands, asks every tick and then walks
+    Rig r;
+    Slow slow;
+    r.path.ctx = &slow; r.path.find = SlowSearch;
+    r.Order(130.f, 200.f);
+    r.Run(10);
+    EXPECT_FALSE(r.squad.c[0].moving);
+    EXPECT_EQ(r.ai->Tasks(0).orders.Count(), 1);
+    EXPECT_FALSE(r.ai->Move(0).Stopped());
+    r.Run(600);
+    r.ExpectIdle();
+    EXPECT_NEAR(r.squad.c[0].pos[0], 130.f, 1.2f);
+    EXPECT_EQ(slow.answers, 3);
 }
 
 TEST(SquadAi, NoPathEndsTheOrder) {
