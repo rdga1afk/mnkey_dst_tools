@@ -78,6 +78,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_movement.cpp
     ${MD_UTEST_DIR}/test_think.cpp
     ${MD_UTEST_DIR}/test_squad_ai.cpp
+    ${MD_UTEST_DIR}/test_walk.cpp
     ${MD_UTEST_DIR}/test_nav_find_path.cpp
     ${MD_UTEST_DIR}/test_human_body_build.cpp
     ${MD_UTEST_DIR}/test_dds_decode.cpp
