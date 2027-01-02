@@ -284,6 +284,7 @@ int RunScenarioMode(const ScenarioConfig& cfg,
             while (!link.stop && link.steps == 0) { GameCmdFile_Poll(); SDL_Delay(2); }
             if (link.stop) return 0;
             --link.steps;
+            ++link.tick;
             linked = true;
         }
 #endif

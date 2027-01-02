@@ -16,7 +16,7 @@ Usage:
   tools/md_ctl state
   tools/md_ctl gc [--days N]
   tools/md_ctl editor-exec "<lua code>" [--timeout SECONDS]
-  tools/md_ctl game-start [--headless] [--seed N] / game-exec "<lua>" [--timeout S] / game-stop
+  tools/md_ctl game-start [--headless] [--seed N] / game-exec "<lua>" [--timeout S] / game-stop / game-replay [record]
   tools/md_ctl doctor [--json]
   tools/md_ctl dash
 """
@@ -480,6 +480,7 @@ def cmd_gc(args) -> int:
 GAME_CMD_DIR = REPO_ROOT / "tmp_" / "game_cmd"
 LINK_DIR = REPO_ROOT / "temp_" / "link"
 LINK_PID = LINK_DIR / "pid"
+LINK_RECORD = LINK_DIR / "record.jsonl"   # the start of the game, then every command with the tick it ran at
 
 
 def _game_pid():
@@ -494,7 +495,7 @@ def _game_pid():
 
 
 def _game_send(lua, timeout):
-    """One command to the game: (ok, value, error). None when nothing answers in time."""
+    """One command to the game: (ok, value, error, tick). None when nothing answers in time."""
     seq_path = GAME_CMD_DIR / "cmd.seq"
     try:
         seq = int(seq_path.read_text()) + 1
@@ -511,12 +512,12 @@ def _game_send(lua, timeout):
         except (OSError, ValueError):
             data = None
         if data and data.get("seq") == seq:
-            return bool(data.get("ok")), data.get("value", ""), data.get("error", "")
+            return bool(data.get("ok")), data.get("value", ""), data.get("error", ""), data.get("tick", 0)
         time.sleep(0.01)
     return None
 
 
-def cmd_game_start(args) -> int:
+def _game_launch(seed, headless, timeout, extra_env=None):
     if _game_pid():
         print("[md_ctl game-start] a game started by this tool is already running: game-stop first")
         return 1
@@ -528,15 +529,15 @@ def cmd_game_start(args) -> int:
     LINK_DIR.mkdir(parents=True, exist_ok=True)
     for name in ("cmd.seq", "cmd.lua", "result.json"):
         (GAME_CMD_DIR / name).unlink(missing_ok=True)
-    env = dict(os.environ)
-    cmd = [str(binary), "--exec", "tests/scenarios/link_serve.lua", "--seed", str(args.seed), "--fast"]
-    if args.headless:
+    env = dict(os.environ, **(extra_env or {}))
+    cmd = [str(binary), "--exec", "tests/scenarios/link_serve.lua", "--seed", str(seed), "--fast"]
+    if headless:
         env["MD_NO_DEVICE"] = "1"
         cmd.append("--headless")
     log = open(LINK_DIR / "game.log", "wb")
     proc = subprocess.Popen(cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     LINK_PID.write_text(str(proc.pid))
-    deadline = time.time() + args.timeout
+    deadline = time.time() + timeout
     while time.time() < deadline and proc.poll() is None:
         if _game_send("return 'ready'", 1.0):
             print(f"[md_ctl game-start] running, pid {proc.pid}; log {LINK_DIR / 'game.log'}")
@@ -547,6 +548,14 @@ def cmd_game_start(args) -> int:
     return 1
 
 
+def cmd_game_start(args) -> int:
+    rc = _game_launch(args.seed, args.headless, args.timeout)
+    if rc == 0:   # what a replay needs to start the same game
+        env = {k: v for k, v in os.environ.items() if k.startswith("MD_") and k != "MD_BIN"}
+        LINK_RECORD.write_text(json.dumps({"seed": args.seed, "headless": args.headless, "env": env}) + "\n")
+    return rc
+
+
 def cmd_game_exec(args) -> int:
     if not _game_pid():
         print("[md_ctl game-exec] no game started by this tool is running")
@@ -555,7 +564,9 @@ def cmd_game_exec(args) -> int:
     if reply is None:
         print(f"[md_ctl game-exec] TIMEOUT after {args.timeout}s")
         return 124
-    ok, value, error = reply
+    ok, value, error, tick = reply
+    with open(LINK_RECORD, "a") as record:
+        record.write(json.dumps({"tick": tick, "ok": ok, "lua": args.lua}) + "\n")
     if ok:
         if value:
             print(value)
@@ -580,6 +591,29 @@ def cmd_game_stop(args) -> int:
     LINK_PID.unlink(missing_ok=True)
     (GAME_CMD_DIR / "cmd.lua").unlink(missing_ok=True)   # leave no command behind for the next game
     print("[md_ctl game-stop] stopped")
+    return 0
+
+
+def cmd_game_replay(args) -> int:
+    """Start the recorded game again, send its commands and print the state hash row at the end. Exit 1 when a command runs at another tick or ends otherwise."""
+    lines = Path(args.record).read_text().splitlines()
+    head, commands = json.loads(lines[0]), [json.loads(line) for line in lines[1:]]
+    if _game_launch(head["seed"], head["headless"], args.timeout, head["env"]):
+        return 1
+    try:
+        for i, c in enumerate(commands):
+            reply = _game_send(c["lua"], args.timeout)
+            if reply is None or reply[0] != c["ok"] or reply[3] != c["tick"]:
+                print(f"[md_ctl game-replay] command {i + 1} differs: recorded tick {c['tick']} ok {c['ok']}, got {reply}")
+                return 1
+        reply = _game_send("local h = md.state_hash() return table.concat({h.all, h.transform, h.health, h.nav, h.phys, h.rng, h.ai}, ' ')", args.timeout)
+        if not reply or not reply[0]:
+            print(f"[md_ctl game-replay] no state hash: {reply}")
+            return 1
+        row = f"{reply[3]} {reply[1]}"
+    finally:
+        cmd_game_stop(args)
+    print(row)   # last line: tick all transform health nav phys rng ai
     return 0
 
 
@@ -651,6 +685,10 @@ def main() -> int:
     p.add_argument("--timeout", type=float, default=60.0)
     p.set_defaults(func=cmd_game_exec)
     p = sub.add_parser("game-stop"); p.set_defaults(func=cmd_game_stop)
+    p = sub.add_parser("game-replay")
+    p.add_argument("record", nargs="?", default=str(LINK_RECORD))
+    p.add_argument("--timeout", type=float, default=120.0)
+    p.set_defaults(func=cmd_game_replay)
 
     args = ap.parse_args()
     return args.func(args)

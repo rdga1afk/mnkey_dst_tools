@@ -127,7 +127,7 @@ void GameCmdFile_Poll() {
     bool ok = LuaSystem::Get().Exec(s_wrapped, err, sizeof(err));
     s_last_seq = seq;
 
-    // Hand-formatted JSON (CLAUDE.md: no external JSON library): a fixed 4-field object.
+    // Hand-formatted JSON (CLAUDE.md: no external JSON library): a fixed 5-field object.
     static char s_err_json[2500];
     static char s_value_json[2 * sizeof(s_reply)];
     JsonEscape(err, s_err_json, sizeof(s_err_json));
@@ -135,7 +135,7 @@ void GameCmdFile_Poll() {
 
     FILE* rf = fopen(kResultTmp, "wb");
     if (rf) {
-        fprintf(rf, "{\"seq\":%ld,\"ok\":%s,\"error\":\"%s\",\"value\":\"%s\"}\n", seq, ok ? "true" : "false", s_err_json, s_value_json);
+        fprintf(rf, "{\"seq\":%ld,\"ok\":%s,\"tick\":%ld,\"error\":\"%s\",\"value\":\"%s\"}\n", seq, ok ? "true" : "false", s_link.tick, s_err_json, s_value_json);
         fclose(rf);
         rename(kResultTmp, kResultPath);
     }

@@ -16,7 +16,7 @@
 // written by the sender via write-to-.tmp + rename to avoid a torn read:
 //   cmd.lua     — Lua source of the pending command
 //   cmd.seq     — integer, bumped LAST by the sender (signals new work)
-//   result.json — {"seq":N,"ok":true|false,"error":"...","value":"..."}, written by the
+//   result.json — {"seq":N,"ok":true|false,"tick":T,"error":"...","value":"..."}, written by the
 //                 game after executing; seq echoes the command's seq, value is what the chunk returned.
 //
 // GameCmdFile_Poll() must be called once per frame from main.cpp's normal
@@ -31,6 +31,7 @@ struct GameLink {
     bool serve = false;
     bool stop = false;
     long steps = 0;   // ticks still to run before the next command is read
+    long tick = 0;    // ticks run since md.link_serve(); every reply carries it, so a record can be replayed and checked
 };
 GameLink& GameCmdFile_Link();
 void GameCmdFile_RegisterLink();   // md.link_serve, md.step, md.link_stop and the reply of a command
