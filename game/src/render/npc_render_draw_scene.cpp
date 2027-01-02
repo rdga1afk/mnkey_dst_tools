@@ -863,7 +863,8 @@ void NpcRender::DrawWaterPlane(FrameCtx& fc, const MdCamera& cam, float now_s, b
             lf.cam[0] = cam.pos.x; lf.cam[1] = cam.pos.y; lf.cam[2] = cam.pos.z;
             lf.abs_x = kf.sun_dir[3]; lf.abs_z = kf.cam_pos[3];
             lf.to_sun[0] = kf.sun_dir[0]; lf.to_sun[1] = kf.sun_dir[1]; lf.to_sun[2] = kf.sun_dir[2];
-            for (int i = 0; i < 3; ++i) { lf.sun_colour[i] = kf.sun_col[i]; lf.ambient[i] = kf.amb[i]; }
+            for (int i = 0; i < 3; ++i) lf.ambient[i] = kf.amb[i];
+            if (const auto* k = UpdateKLight()) for (int i = 0; i < 4; ++i) lf.sun_colour[i] = k->sun_colour[i];   // the ground's sun: colour and strength
             lf.time_s = now_s; lf.water_y = kKenshiWaterY; lf.half_size = SceneRender::kWaterWorldSz;
             lf.normal = s_kw_normal.SDLTexture(); lf.normal_smp = s_kw_normal.SDLSampler(); lf.flow = s_kw_flow.SDLTexture(); lf.flow_smp = s_kw_flow.SDLSampler();
             lf.colour = s_kw_colour.SDLTexture(); lf.colour_smp = s_kw_colour.SDLSampler();
@@ -1187,7 +1188,7 @@ void md_onepass_water_draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, con
     f.cam[0] = cam.pos.x; f.cam[1] = cam.pos.y; f.cam[2] = cam.pos.z;
     f.abs_x = (float)sr.zone_ox * CHUNK_SIZE - sr.tnoff_x; f.abs_z = (float)sr.zone_oz * CHUNK_SIZE - sr.tnoff_z;
     f.to_sun[0] = -ls.sun_dir.x; f.to_sun[1] = -ls.sun_dir.y; f.to_sun[2] = -ls.sun_dir.z;
-    f.sun_colour[0] = ls.sun_color.x; f.sun_colour[1] = ls.sun_color.y; f.sun_colour[2] = ls.sun_color.z;
+    if (const auto* k = UpdateKLight()) for (int i = 0; i < 4; ++i) f.sun_colour[i] = k->sun_colour[i];   // the ground's sun: colour and strength
     f.ambient[0] = ls.ambient_color.x; f.ambient[1] = ls.ambient_color.y; f.ambient[2] = ls.ambient_color.z;
     f.exposure = exposure;
     f.time_s = now_s; f.water_y = kKenshiWaterY; f.half_size = SceneRender::kWaterWorldSz;

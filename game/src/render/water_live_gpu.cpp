@@ -151,7 +151,7 @@ void WaterLivePass::Draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const
     SetNamed(sh_.vmem, vub_, "scale", in.scale, 4); SetNamed(sh_.vmem, vub_, "mapBounds", in.bounds, 4); SetNamed(sh_.vmem, vub_, "pCameraPos", in.cam_obj, 4); SetNamed(sh_.vmem, vub_, "pFogParams", fog0, 4);
     SetNamed(sh_.vmem, vub_, "worldOffset", in.offset, 3); SetNamed(sh_.vmem, vub_, "sunDirection", f.to_sun, 3);
     SetNamed(sh_.vmem, vub_, "pWorldMatrix", in.world, 16); SetNamed(sh_.vmem, vub_, "pInverseWorldMatrix", in.inv_world, 16); SetNamed(sh_.vmem, vub_, "pWorldViewProj", in.wvp, 16);
-    const float sunc[4] = { f.sun_colour[0], f.sun_colour[1], f.sun_colour[2], 1.f }, ambp[4] = { 0.f, 0.f, 0.f, 1.f }, env[4] = { f.ambient[0], f.ambient[1], f.ambient[2], 1.f };
+    const float sunc[4] = { f.sun_colour[0], f.sun_colour[1], f.sun_colour[2], f.sun_colour[3] }, ambp[4] = { 0.f, 0.f, 0.f, 1.f }, env[4] = { 1.f, 1.f, 1.f, 1.f };   // envColour: the shared default (common.program), as the ground's
     const float far_clip = in.far_clip, inv_strength = 1.f, inv_opacity = 0.01f, dist[2] = { 120.f, 0.01f }, gloss = 0.9f, glow = 0.f, rain = 0.f, blend_ch = 4.f, fogf[4] = { 40000.f, 0.f, 0.f, 0.f };
     SetNamed(sh_.fmem, fub_, "sunColour", sunc, 4); SetNamed(sh_.fmem, fub_, "GROUND_Colour", f.ambient, 3); SetNamed(sh_.fmem, fub_, "ambientParams", ambp, 4); SetNamed(sh_.fmem, fub_, "sunDirection", f.to_sun, 3);
     SetNamed(sh_.fmem, fub_, "envColour__w", env, 4); SetNamed(sh_.fmem, fub_, "FOG_FAR", fogf, 4); SetNamed(sh_.fmem, fub_, "farClip", &far_clip, 1); SetNamed(sh_.fmem, fub_, "invStrength", &inv_strength, 1);

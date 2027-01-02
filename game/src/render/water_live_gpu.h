@@ -13,7 +13,7 @@ struct WaterLiveFrame {
     float cam[3] = {};                 // camera, local (scene) coordinates, metres
     float abs_x = 0.f, abs_z = 0.f;    // absolute world position of local (0,0): zone_ox*CHUNK_SIZE - tnoff_x, zone_oz*CHUNK_SIZE - tnoff_z
     float to_sun[3] = { 0.f, 1.f, 0.f };   // unit vector TOWARD the sun
-    float sun_colour[3] = { 1.f, 1.f, 1.f }, ambient[3] = { 0.2f, 0.2f, 0.2f };
+    float sun_colour[4] = { 1.f, 1.f, 1.f, 1.f }, ambient[3] = { 0.2f, 0.2f, 0.2f };
     float time_s = 0.f, water_y = 1.495f, half_size = 40000.f;
     float exposure = 1.f;   // read by the exposed variant only
     SDL_GPUTexture* normal = nullptr; SDL_GPUSampler* normal_smp = nullptr;    // water.png (repeat)

@@ -22,11 +22,13 @@ VOut main(float4 vertex : TEXCOORD6, float4 normal : TEXCOORD7)
     return o;
 }
 )";
+// NO_REFLECTION: we have no reflection target; the original's own branch then takes the reflection factor as 1.
 // near variant (11 samplers) + BLEND (blendmap s11, blendChannel); the fragment entry is the original itself.
-const char* kFragGlue = "#define BLEND\n#define waterFP main\n#include \"@FS@\"\n";
+const char* kFragGlue = "#define NO_REFLECTION\n#define BLEND\n#define waterFP main\n#include \"@FS@\"\n";
 
 // the same entry behind our main, which multiplies the colour by the frame's exposure
-const char* kFragExposedGlue = R"(#define BLEND
+const char* kFragExposedGlue = R"(#define NO_REFLECTION
+#define BLEND
 #define waterFP waterFP_orig
 #include "@FS@"
 #undef waterFP
