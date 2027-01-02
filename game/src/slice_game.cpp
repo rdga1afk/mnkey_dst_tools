@@ -187,12 +187,24 @@ bool GroundPoint(const MdCamera& camera, const float o[3], const float d[3], flo
     return true;
 }
 
-// the chain's path: the install navmesh, points in the squad's metres
-int AiPath(void*, const float* from, const float* to, float (*out)[3], int max, bool& busy) {
+// the chain's path: the install navmesh, points in the squad's metres. A goal outside the loaded tiles (no polygon) is walked towards in steps: the tiles follow the camera.
+int AiPath(void*, const float* from, const float* to, float (*out)[3], int max, bool& busy, md::ai::PathEnd& end) {
     float ax, az, bx, bz; ToAbs(from[0], from[2], ax, az); ToAbs(to[0], to[2], bx, bz);
     float pts[md::world::kSliceMaxWaypoints * 3]; int n = 0; bool complete = false;
     if (max > md::world::kSliceMaxWaypoints) max = md::world::kSliceMaxWaypoints;
-    if (!md::nav::NavWorld::Get().FindPath(ax, az, bx, bz, pts, max, &n, &complete, &busy)) return 0;
+    auto& nav = md::nav::NavWorld::Get();
+    end = md::ai::PathEnd::kGoal;
+    if (!nav.FindPath(ax, az, bx, bz, pts, max, &n, &complete, &busy)) {
+        const float dx = bx - ax, dz = bz - az, dist = std::sqrt(dx * dx + dz * dz);
+        bool found = false;
+        for (const float step : {400.f, 200.f, 100.f, 50.f}) {
+            if (busy || step >= dist) continue;
+            if ((found = nav.FindPath(ax, az, ax + dx / dist * step, az + dz / dist * step, pts, max, &n, &complete, &busy))) break;
+        }
+        if (!found) return 0;
+        end = md::ai::PathEnd::kShort;
+    } else if (n == max && std::hypot(pts[(n - 1) * 3] - bx, pts[(n - 1) * 3 + 2] - bz) > 1.f) end = md::ai::PathEnd::kCut;
+    else if (!complete) end = md::ai::PathEnd::kShort;
     for (int k = 0; k < n; ++k) { ToLocal(pts[k * 3], pts[k * 3 + 2], out[k][0], out[k][2]); out[k][1] = pts[k * 3 + 1]; }
     return n;
 }
@@ -243,6 +255,8 @@ void OrderWorld(float ax, float az, bool walk, bool queue) {
     float lx, lz; ToLocal(ax, az, lx, lz);
     OrderMoveTo(lx, lz, walk, queue);
 }
+
+void SelectAll() { for (int i = 0; i < s_squad.n; ++i) if (!s_squad.sel.Has(i + 1)) s_squad.Click(i, true); }
 
 int Observe(int who, char* out, int size) {
     if (size > 0) out[0] = 0;

@@ -17,9 +17,14 @@ inline constexpr float kUnitsPerMetre = 10.f;   // the chain works in the origin
 inline constexpr int kKeyAtLocation = 0x1;
 
 // A path in the squad's own metres. Returns the number of points; 0 with busy = ask again later, 0 without = there is no way.
+enum class PathEnd {
+    kGoal,    // the last point is the goal
+    kCut,     // the way goes on past the last point (no more room for points): ask again there
+    kShort,   // the goal was not reached (it lies outside the loaded ground, or no way leads to it): ask again there while that brings the character closer
+};
 struct PathFn {
     void* ctx = nullptr;
-    int (*find)(void* ctx, const float* from, const float* to, float (*out)[3], int max, bool& busy) = nullptr;
+    int (*find)(void* ctx, const float* from, const float* to, float (*out)[3], int max, bool& busy, PathEnd& end) = nullptr;
 };
 
 class SquadAi {
@@ -101,6 +106,8 @@ public:
 private:
     struct Agent {
         bool used = false, walk = false, walking = false;   // walking: the squad was given a path and has not reached its end
+        PathEnd end = PathEnd::kGoal;   // how the path being walked ends
+        float nearest = 0.f;            // of the points where a short path ended, the closest one to the goal (metres from it)
         TaskSystem ts;
         Movement mv;
         SquadAi* self = nullptr;
@@ -122,24 +129,46 @@ private:
         a.mv.position[0] = (a.ch->pos[0] + origin_x) * kUnitsPerMetre;
         a.mv.position[1] = a.ch->pos[1] * kUnitsPerMetre;
         a.mv.position[2] = (a.ch->pos[2] + origin_z) * kUnitsPerMetre;
-        if (a.walking && !a.ch->moving) { a.walking = false; a.mv.moving = false; a.mv.path_busy = 0; a.mv.path_state = 3; }
+        if (a.walking && !a.ch->moving && !GoOn(a)) { a.walking = false; a.mv.moving = false; a.mv.path_busy = 0; a.mv.path_state = 3; }
+    }
+
+    // The walk reached the end of a path that stops before the goal: ask for the next part. false = there is none, the walk is over.
+    bool GoOn(Agent& a) {
+        if (a.end == PathEnd::kGoal) return false;
+        const float dx = (a.mv.destination[0] - a.mv.position[0]) / kUnitsPerMetre, dz = (a.mv.destination[2] - a.mv.position[2]) / kUnitsPerMetre;
+        const float left = std::sqrt(dx * dx + dz * dz);
+        if (a.end == PathEnd::kShort && !(left < a.nearest - 1.f)) return false;   // the last part did not bring it a metre closer
+        const bool short_end = a.end == PathEnd::kShort;
+        bool busy = false;
+        if (!TakePath(a, a.mv.destination, busy)) return busy;   // busy: still walking, asked again next frame
+        if (short_end) a.nearest = left;
+        return true;
+    }
+
+    // Asks for a path to `destination` (chain units) and gives it to the squad character. false = none now.
+    static bool TakePath(Agent& a, const float* destination, bool& busy) {
+        const float to[3] = { destination[0] / kUnitsPerMetre - a.self->origin_x, destination[1] / kUnitsPerMetre, destination[2] / kUnitsPerMetre - a.self->origin_z };
+        float pts[md::world::kSliceMaxWaypoints][3];
+        PathEnd end = PathEnd::kGoal;
+        const int n = a.path.find(a.path.ctx, a.ch->pos, to, pts, md::world::kSliceMaxWaypoints, busy, end);
+        if (n <= 0) return false;
+        a.ch->cap = md::world::MoveSpeedCap(a.walk ? 0 : 1, a.ch->cap, a.ch->walk_cap);
+        for (int k = 0; k < n; ++k) for (int c = 0; c < 3; ++c) a.ch->wps[k][c] = pts[k][c];
+        a.ch->nwp = n; a.ch->wp = 0; a.ch->moving = true;
+        a.end = end;
+        return true;
     }
 
     static void RequestPath(void* ctx, const float* destination, int) {
         Agent& a = A(ctx);
-        const float to[3] = { destination[0] / kUnitsPerMetre - a.self->origin_x, destination[1] / kUnitsPerMetre, destination[2] / kUnitsPerMetre - a.self->origin_z };
-        float pts[md::world::kSliceMaxWaypoints][3];
         bool busy = false;
-        const int n = a.path.find(a.path.ctx, a.ch->pos, to, pts, md::world::kSliceMaxWaypoints, busy);
-        if (n <= 0) {
+        a.nearest = 1e30f;
+        if (!TakePath(a, destination, busy)) {
             Halt(a);
             a.mv.path_busy = busy ? 0 : 1;
             a.mv.path_state = 0;
             return;
         }
-        a.ch->cap = md::world::MoveSpeedCap(a.walk ? 0 : 1, a.ch->cap, a.ch->walk_cap);
-        for (int k = 0; k < n; ++k) for (int c = 0; c < 3; ++c) a.ch->wps[k][c] = pts[k][c];
-        a.ch->nwp = n; a.ch->wp = 0; a.ch->moving = true;
         a.walking = true; a.mv.moving = true; a.mv.path_busy = 1; a.mv.path_state = 1;
     }
 

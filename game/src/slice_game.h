@@ -20,6 +20,7 @@ void TownNpcTick(MdEntity player);                  // MD_TOWN_NPC=1 (DE-364): o
 bool Enabled();                                    // getenv("MD_SLICE") == "1"
 void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float& cam_x, float& cam_z);   // spawns the squad on the first call; sets the camera centre
 void OrderWorld(float ax, float az, bool walk, bool queue);   // md.slice_order: the same order as a right click, the goal in world metres; after the first Update. queue: with MD_AI=1 only
+void SelectAll();                                  // md.slice_select_all: every squad member takes the next orders
 int Observe(int who, char* out, int size);          // md.observe: the AI chain's state of squad member `who` (0-based) as text, MD_AI=1; returns the length, 0 = nothing
 bool AiHash(uint64_t& h);                           // state_hash group «ai»: folds the chains' state into h; false when there is no chain
 int WorldPositions(float* xyz, int max_chars);      // md.slice_positions: x, y, z of the squad in world metres; returns how many

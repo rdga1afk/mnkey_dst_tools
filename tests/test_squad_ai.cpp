@@ -7,14 +7,25 @@ namespace {
 using md::ai::SquadAi;
 using md::world::SliceSquad;
 
-int Straight(void* ctx, const float* from, const float* to, float (*out)[3], int, bool& busy) {
+int Straight(void* ctx, const float* from, const float* to, float (*out)[3], int, bool& busy, md::ai::PathEnd& end) {
     busy = false;
     const float* reach = static_cast<const float*>(ctx);   // the path ends at x <= *reach
     out[0][0] = to[0] < *reach ? to[0] : *reach; out[0][1] = to[1]; out[0][2] = to[2];
     (void)from;
+    end = out[0][0] < to[0] ? md::ai::PathEnd::kShort : md::ai::PathEnd::kGoal;
     return 1;
 }
-int NoWay(void*, const float*, const float*, float (*)[3], int, bool& busy) { busy = false; return 0; }
+struct Parts { int asked = 0; md::ai::PathEnd end = md::ai::PathEnd::kCut; };
+int TenMetres(void* ctx, const float* from, const float* to, float (*out)[3], int, bool& busy, md::ai::PathEnd& end) {   // a path of at most 10 m along x
+    Parts& p = *static_cast<Parts*>(ctx);
+    busy = ++p.asked % 3 == 0;   // now and then the ground is not ready
+    if (busy) return 0;
+    const bool far = to[0] - from[0] > 10.f;
+    out[0][0] = far ? from[0] + 10.f : to[0]; out[0][1] = to[1]; out[0][2] = to[2];
+    end = far ? p.end : md::ai::PathEnd::kGoal;
+    return 1;
+}
+int NoWay(void*, const float*, const float*, float (*)[3], int, bool& busy, md::ai::PathEnd&) { busy = false; return 0; }
 
 struct Rig {
     std::unique_ptr<SquadAi> ai = std::make_unique<SquadAi>();
@@ -71,6 +82,20 @@ TEST(SquadAi, PathEndingShortEndsTheOrder) {
     r.Run(600);
     r.ExpectIdle();
     EXPECT_NEAR(r.squad.c[0].pos[0], 110.f, 0.5f);
+}
+
+TEST(SquadAi, PathInPartsReachesTheGoal) {
+    for (const md::ai::PathEnd end : { md::ai::PathEnd::kCut, md::ai::PathEnd::kShort }) {
+        Rig r;
+        Parts parts; parts.end = end;
+        r.path.ctx = &parts; r.path.find = TenMetres;
+        r.Order(175.f, 200.f);
+        r.Run(800);
+        r.ExpectIdle();
+        EXPECT_NEAR(r.squad.c[0].pos[0], 175.f, 1.2f);
+        EXPECT_GE(parts.asked, 8);
+        EXPECT_EQ(r.ai->Tasks(0).TaskSerial(), 1);
+    }
 }
 
 TEST(SquadAi, NoPathEndsTheOrder) {

@@ -448,6 +448,7 @@ static int l_md_set_terrain_ambientmap(lua_State* L) {
 
 // md.slice_order(x, z [, walk]) / md.slice_positions() -> { {x, y, z}, ... }: the squad of MD_SLICE=1 in world metres.
 static int l_md_slice_order(lua_State* L) { md::slice::OrderWorld((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), lua_toboolean(L, 3) != 0, lua_toboolean(L, 4) != 0); return 0; }
+static int l_md_slice_select_all(lua_State*) { md::slice::SelectAll(); return 0; }
 static int l_md_observe(lua_State* L) { char b[1100]; const int n = md::slice::Observe((int)luaL_checkinteger(L, 1) - 1, b, sizeof b); lua_pushlstring(L, b, (size_t)n); return 1; }   // md.observe(i)
 static int l_md_slice_positions(lua_State* L) {
     static float p[64 * 3]; const int n = md::slice::WorldPositions(p, 64);
@@ -542,6 +543,7 @@ void RegisterLuaScenarioAPI(float* cam_x, float* cam_z) {
     sys.RegisterNamespaceFunction("slice_order",         l_md_slice_order);
     sys.RegisterNamespaceFunction("slice_positions",     l_md_slice_positions);
     sys.RegisterNamespaceFunction("observe",             l_md_observe);
+    sys.RegisterNamespaceFunction("slice_select_all",    l_md_slice_select_all);
     sys.RegisterNamespaceFunction("state_trace",         l_md_state_trace);
     sys.RegisterNamespaceFunction("log",                 l_md_log);
     sys.RegisterNamespaceFunction("set_vsync",           l_md_set_vsync);
