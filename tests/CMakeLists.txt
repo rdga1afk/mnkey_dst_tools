@@ -84,6 +84,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_order_spots.cpp
     ${MD_UTEST_DIR}/test_walk.cpp
     ${MD_UTEST_DIR}/test_nav_find_path.cpp
+    ${MD_UTEST_DIR}/test_road_net.cpp
     ${MD_UTEST_DIR}/test_human_body_build.cpp
     ${MD_UTEST_DIR}/test_dds_decode.cpp
     ${MD_UTEST_DIR}/test_overlay_mask_build.cpp
