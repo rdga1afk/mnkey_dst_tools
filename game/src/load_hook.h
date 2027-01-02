@@ -1,8 +1,20 @@
 #pragma once
+#include <atomic>
+#include <chrono>
+#include <thread>
 // Called by long load code and by the renderers; the game sets the hooks (load_tick.h), the editor does not.
 struct SDL_GPUCommandBuffer;
 struct SDL_GPUTexture;
 namespace md::load {
+inline void (*g_pump_hook)() = nullptr;
+// A piece of pure CPU work (no GPU, no window) on its own thread, so that the window keeps answering while it runs.
+template <class F> void Aside(F&& f) {
+    if (!g_pump_hook) { f(); return; }
+    std::atomic<bool> done{ false };
+    std::thread t([&] { f(); done.store(true); });
+    while (!done.load()) { g_pump_hook(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    t.join();
+}
 inline void (*g_hook)(const char* at) = nullptr;
 inline void Step(const char* at) { if (g_hook) g_hook(at); }
 inline void (*g_part_hook)(const char* at, int done, int total) = nullptr;

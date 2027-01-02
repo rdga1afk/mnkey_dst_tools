@@ -8,6 +8,7 @@
 #include "onepass.h"
 #include "dynres3.h"
 #include "../bugcap.h"
+#include "../load_hook.h"
 #include "gbuf_check.h"
 #include "heat_haze_pass.h"
 #include "sky_clouds.h"
@@ -646,6 +647,12 @@ void NpcRender::RenderFrame(const MdCamera& cam, float now_s, float dt,
                         }
                     }
 
+                    if (md::load::g_loading) {   // the loading picture is the frame's only window output; the third frame has made what the first two started
+                        static int loading_frames = 0;
+                        uint32_t lw = 0, lh = 0;
+                        md::GpuTextureHandle lt = AcquireRealSwapchain(fc, &lw, &lh);
+                        if (lt) { md::load::g_world_ready = ++loading_frames >= 3 && !TownBuildings::Get().Pending(); md::load::Cover(fc.cmd, lt, lw, lh); }
+                    }
                     { int _nrw = 0, _nrh = 0; RenderSize(_nrw, _nrh); bugcap::Note(cam, dt, _nrw, _nrh); }   // the pose ring and temp_/pose_log.tsv
 #ifdef MONKEY_DUST_EDITOR
                     char _shot_path[256];

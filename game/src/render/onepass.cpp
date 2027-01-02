@@ -568,6 +568,7 @@ void LoadGround(float abs_x, float abs_z) {
         fprintf(stderr, "[onepass] ERROR no ground data\n");
         return;
     }
+    md::load::Step("onepass ground data");
     const float cx = (abs_x - 14745.6f) * 10.f, cz = (abs_z - 14745.6f) * 10.f;
     const md::PatchBiomes pb = kbi.Query(cx, cz, cx, cz);
     for (const md::fcs::GameData* rec : gd.OfType(md::fcs::ITEM_BIOMES)) {
@@ -1074,6 +1075,35 @@ void DrawGrass(md::GpuDevice& dev, SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* 
     SDL_SetGPUScissor(rp, &all);
 }
 
+namespace {
+void InitOnce(md::GpuDevice& dev, SDL_GPUCommandBuffer* cmd) {
+    g.init = true;
+    // two frames in flight here (coordinator 8251429316; the engine sets 1 for the chain): with one, CPU and GPU run in series. MD_ONEPASS_FIF=1 for comparison.
+    SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), getenv("MD_ONEPASS_FIF") ? (Uint32)atoi(getenv("MD_ONEPASS_FIF")) : 2u);
+    InitPipelines(dev.SDLDevice());
+    md::load::Step("onepass pipelines");
+    InitNoise(dev.SDLDevice(), cmd);
+    HubSpike::SetInstanced(true);
+    HubSpike::SetOcclusion(false);
+    HubSpike::SetOverride(&g.hub, AlphaTest() ? &g.hub_cut : nullptr);
+    fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", Rung(), Layers());
+    PrintSettings(Rung());
+}
+}  // namespace
+
+void Prewarm(const MdCamera& cam) {
+    md::GpuDevice& dev = md::GpuDevice::Get();
+    if (!g.init) {
+        SDL_GPUCommandBuffer* cmd = dev.AcquireCommandBuffer();
+        if (!cmd) return;
+        InitOnce(dev, cmd);
+        dev.Submit(cmd);
+    }
+    const MdCamera abs_cam = SceneRender::Get().GraniteAbsCam(cam);
+    if (!g.ground_tried) { LoadGround(abs_cam.pos.x, abs_cam.pos.z); md::load::Step("onepass ground"); }
+    if (Rung() >= 10 && g.install_state == 0) { InstallReady(dev.SDLDevice(), abs_cam); md::load::Step("onepass ground program"); }
+}
+
 void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float now_s) {
     md::GpuDevice& dev = md::GpuDevice::Get();
     SceneRender& sr = SceneRender::Get();
@@ -1085,19 +1115,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     const int rung = Rung();
     if (Expo() && !md::GroundLiveHdr::Get().Ready() && !md::GroundLiveHdr::Get().Init(dev.SDLDevice())) fprintf(stderr, "[onepass] ERROR exposure chain\n");
     if (Expo() && md::GroundLiveHdr::Get().Ready()) ExposureTake(dev.SDLDevice());   // before the fog volume: one exposure for the whole frame
-    if (!g.init) {
-        g.init = true;
-        // two frames in flight here (coordinator 8251429316; the engine sets 1 for the chain): with one, CPU and GPU run in series. MD_ONEPASS_FIF=1 for comparison.
-        SDL_SetGPUAllowedFramesInFlight(dev.SDLDevice(), getenv("MD_ONEPASS_FIF") ? (Uint32)atoi(getenv("MD_ONEPASS_FIF")) : 2u);
-        InitPipelines(dev.SDLDevice());
-        md::load::Step("onepass pipelines");
-        InitNoise(dev.SDLDevice(), cmd);
-        HubSpike::SetInstanced(true);
-        HubSpike::SetOcclusion(false);
-        HubSpike::SetOverride(&g.hub, AlphaTest() ? &g.hub_cut : nullptr);
-        fprintf(stderr, "[onepass] on, rung %d, ground layers %d\n", rung, Layers());
-        PrintSettings(rung);
-    }
+    if (!g.init) InitOnce(dev, cmd);
 
     // MD_ONEPASS_CPULOG: render-thread milliseconds of this frame by step, one line a frame
     static const bool cpulog = getenv("MD_ONEPASS_CPULOG") != nullptr;
@@ -1124,7 +1142,7 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     if (npc_on) timed(3, [&] { npc_on = npcs->prepare(npcs->user, cmd); });
     mark(2);
     if (!g.ground_tried) { LoadGround(abs_cam.pos.x, abs_cam.pos.z); md::load::Step("onepass ground"); }
-    if (rung >= 10) { InstallReady(dev.SDLDevice(), abs_cam); md::load::Step("onepass ground program"); }
+    if (rung >= 10) { const bool made = g.install_state == 0; InstallReady(dev.SDLDevice(), abs_cam); if (made) md::load::Step("onepass ground program"); }
 
     int nodes = 0;
     if (rung >= 2 && g.ground) {
@@ -1377,7 +1395,10 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
     if (md::load::g_loading) {   // the loading picture is the frame's only window output until the world is whole
         int left = 0;
         for (int i = 0; i < nodes; ++i) left += g_node_tile[i].live;
-        md::load::g_world_ready = g.install_state != 0 && nodes > 0 && (g.install_state != 1 || left == 0) && (!SkyInstall() || SkyPanorama::Get().Ready());
+        // a few nodes keep the material program for good, so "every tile in view" is: the bake has had nothing to do for 20 frames
+        static int idle = 0;
+        idle = g_frame_baked == 0 && !g_job.active ? idle + 1 : 0;
+        md::load::g_world_ready = g.install_state != 0 && nodes > 0 && (g.install_state != 1 || left == 0 || idle >= 20) && (!sky_on || SkyPanorama::Get().Ready()) && !TownBuildings::Get().Pending();
         if (nodes > 0 && g.install_state == 1) md::load::Part("tiles", nodes - left, nodes);
         md::load::Cover(cmd, sc, w, h);
     }

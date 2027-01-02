@@ -9,6 +9,7 @@
 #include <monkey_dust/platform/input.h>
 #include <monkey_dust/platform/window.h>
 #include "render/splash_screen.h"
+#include <monkey_dust/core/load_tick.h>
 #include "load_hook.h"
 
 namespace md::load {
@@ -16,7 +17,7 @@ namespace md::load {
 // The bar follows the time line of the last start: every piece of work is a named mark ("name#k" for the k-th time a name is reached)
 // with the second it was reached, saved to ~/.cache/monkeydust/load_timeline_<renderer>.txt. The table below is for the first start only.
 struct Mark { char key[72]; float end_s; };
-inline constexpr int kMaxMarks = 768;
+inline constexpr int kMaxMarks = 2048;
 inline Mark g_prev[kMaxMarks]; inline int g_nprev = 0;   // the last start
 inline Mark g_now[kMaxMarks];  inline int g_nnow = 0;    // this one
 struct First { const char* key; float end_s; };
@@ -113,6 +114,7 @@ inline void Pump(const char* at) {
 }
 
 inline void OnStep(const char* at) { if (!g_active || !SDL_IsMainThread()) return; Reach(at); Pump(at); }
+inline void OnAside() { if (g_active && SDL_IsMainThread()) Pump(g_at); }
 inline void OnPart(const char* at, int done, int total) {
     if (!g_active || !SDL_IsMainThread()) return;
     char key[72]; snprintf(key, sizeof key, "%s#1", at);
@@ -132,7 +134,7 @@ inline void OnCover(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* window, unsigned 
 
 // `quit_ok`: the interactive start; a scenario run keeps the screen but not the quit.
 inline void Begin(bool quit_ok) {
-    g_active = true; g_quit_ok = quit_ok; g_start = g_last = SDL_GetTicksNS(); g_hook = &OnStep; g_part_hook = &OnPart;
+    g_active = true; g_quit_ok = quit_ok; g_start = g_last = SDL_GetTicksNS(); g_hook = &OnStep; g_part_hook = &OnPart; g_pump_hook = &OnAside; md::g_load_tick = &OnStep;
     LoadTimeline();
 }
 
@@ -165,6 +167,8 @@ inline void End() {
     DropInput();
     g_active = false;
     g_loading = false;
+    g_pump_hook = nullptr;
+    md::g_load_tick = nullptr;
     g_cover_hook = nullptr;
     g_hook = nullptr;
     g_part_hook = nullptr;

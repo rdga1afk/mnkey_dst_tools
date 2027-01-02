@@ -5,6 +5,10 @@
 #include "slice_game.h"
 #include "exit_log.h"
 #include "load_tick.h"
+#ifdef MONKEY_DUST_EDITOR
+#include "editor_screenshot.h"
+#endif
+#include "render/onepass.h"
 #include <monkey_dust/io/data_files.h>
 #include <cstdio>
 
@@ -107,8 +111,7 @@ int main(int argc, char** argv)
     const char* exit_reason = "quit event";   // the loop condition; Esc names itself below
     long frames = 0;
     md::load::DropInput();
-    md::load::BeginLoop();
-    const uint64_t load_loop_t0 = SDL_GetTicksNS();
+    uint64_t load_loop_t0 = SDL_GetTicksNS();
     while (!input_should_quit())
     {
         // Software frame cap — prevents GPU/CPU spinning even if vsync is delayed.
@@ -319,13 +322,23 @@ int main(int argc, char** argv)
         gs.delta_time = dt;
         FS_END("Logic");
 
+        if (md::load::g_active && !md::load::g_loading) {   // before the first frame: the camera is set and no window image is held, so the picture can still be shown between the steps
+            if (onepass::Enabled()) onepass::Prewarm(camera);
+            md::load::BeginLoop();
+            load_loop_t0 = SDL_GetTicksNS();
+        }
         FS_BEGIN("RenderTotal");
         RenderDocHook_BeginFrame();
         RenderFrame(camera, gs, player_entity, cam_x, cam_z, g_cam_az, logic_accum, now_s, dt, paused);
         RenderDocHook_EndFrame();
         FS_END("RenderTotal");
         md::exitlog::Frame(++frames);
-        if (md::load::g_loading && (md::load::g_world_ready || SDL_GetTicksNS() - load_loop_t0 > 60000000000ull)) md::load::End();
+        if (md::load::g_loading && (md::load::g_world_ready || SDL_GetTicksNS() - load_loop_t0 > 60000000000ull)) {
+            md::load::End();
+#ifdef MONKEY_DUST_EDITOR
+            if (getenv("MD_LOAD_STILLS")) EditorScreenshot_RequestPending("temp_/load_first.png");   // the first picture the player sees (checked by owner_start_check.sh)
+#endif
+        }
         if (fps_log) {
             const double t = (double)SDL_GetTicksNS() * 1e-9;
             if (fps_t0 == 0) { fps_t0 = fps_last = t; }

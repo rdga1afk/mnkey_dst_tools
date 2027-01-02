@@ -225,7 +225,7 @@ void SceneRender::Init() {
     BiomeRegistry::Get().LoadPreferFcs("game/data/biome_table.txt", ground_tex_dir.c_str());  // FCS first, the generated table as fallback
     _mark("BiomeRegistry load");
 
-    TerrainAtlas_Load("game/data/terrain/world_hmap");
+    md::load::Aside([] { TerrainAtlas_Load("game/data/terrain/world_hmap"); });
     _mark("TerrainAtlas_Load");
 
     // Ogre-quadtree (geomorph+skirts) terrain init (see terrain_granite_hmap's
@@ -233,6 +233,7 @@ void SceneRender::Init() {
     // heightmap + quadtree renderer -- THE game's terrain system.
     {
         terrain_granite_ready = terrain_granite_hmap.Init(md::GpuDevice::Get().SDLDevice());
+        md::load::Step("terrain parts");
 
         // VTF+Variant A is the ONE supported shading path (see
         // TerrainShadingProjected field's doc comment, scene_render.h,
@@ -248,6 +249,7 @@ void SceneRender::Init() {
         // gate already relies on), so it doesn't gate terrain_granite_ready.
         if (terrain_granite_ready) {
             terrain_skyvis_ao_.Init(md::GpuDevice::Get().SDLDevice());
+            md::load::Step("terrain parts");
         }
         // 2026-09-19 (docs/RESOLVE_OPT.md session finding): AmbientProbeSystem
         // existed since some earlier session but was never Init()'d, populated,
@@ -263,6 +265,7 @@ void SceneRender::Init() {
         // game_time_hours genuinely advances in logic_tick_orchestration.cpp).
         if (terrain_granite_ready) {
             AmbientProbeSystem::Get().Init();
+            md::load::Step("terrain parts");
         }
         // world_extent must be an exact multiple of CHUNK_SIZE -- true for
         // TerrainWorldHeightmap's real 64-zone Kenshi world (see
@@ -279,6 +282,7 @@ void SceneRender::Init() {
         if (terrain_granite_ready) {
             terrain_quadtree_.Init(0.f, 0.f, terrain_granite_hmap.WorldExtent(), CHUNK_SIZE,
                                     TerrainAtlas_SampleWorld);
+                                    md::load::Step("terrain parts");
             terrain_quadtree_ready_ = terrain_quadtree_renderer_.Init(md::GpuDevice::Get().SDLDevice());
             terrain_granite_ready = terrain_granite_ready && terrain_quadtree_ready_;
             // B3 (Granite terrain finding): instanced draw path for the
@@ -288,6 +292,7 @@ void SceneRender::Init() {
             // rationale.
             terrain_quadtree_renderer_.InitBatched(md::GpuDevice::Get().SDLDevice());
             terrain_quadtree_renderer_.InitLod(md::GpuDevice::Get().SDLDevice(), terrain_granite_hmap); // #154 (md.set_terrain_lod)
+            md::load::Step("terrain parts");
 
             // FRAME_AUDIT_2026-09-27 follow-up (audit #2): diagnostic depth-
             // only prepass pipelines, toggled via "terrain_depth_prepass"
@@ -471,9 +476,11 @@ void SceneRender::Init() {
     }
 
     FeatureScatterSystem::Get().Init();  // real Kenshi features.dat scatter placement
+        md::load::Step("scene parts");
 
     if (auto* dev = md::GpuDevice::Get().SDLDevice())
         WorldMapUI::Get().Init(dev);
+        md::load::Step("scene parts");
 
     // Overlay pipeline (camera recording button)
     {
@@ -492,7 +499,7 @@ void SceneRender::Init() {
             od.layout.count           = 0;
             overlay_pipeline.Create(od);
             od.has_depth_target = true;   // the same program drawn inside the scene pass, which carries a depth attachment (no test, no write)
-            overlay_pipeline_depth.Create(od);
+            overlay_pipeline_depth.Create(od); md::load::Step("scene pipelines");
 
             GpuSamplerDesc cam_sdesc;
             cam_sdesc.min_filter = GpuSamplerDesc::Filter::LINEAR;
@@ -520,13 +527,13 @@ void SceneRender::Init() {
         sd.raster.depth_write  = false;
         sd.raster.cull_back    = false;
         sd.layout.count        = 0;
-        sky_pipeline.Create(sd);
+        sky_pipeline.Create(sd); md::load::Step("scene pipelines");
         sd.frag_path = "shaders/sky_kenshi.frag"; sd.frag_samplers = 1;
-        sky_kenshi_pipeline.Create(sd);
+        sky_kenshi_pipeline.Create(sd); md::load::Step("scene pipelines");
         sd.color_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; sd.color_rgb_only = true;
-        sky_kenshi_hdr_pipeline[0].Create(sd);
+        sky_kenshi_hdr_pipeline[0].Create(sd); md::load::Step("scene pipelines");
         sd.depth_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
-        sky_kenshi_hdr_pipeline[1].Create(sd);
+        sky_kenshi_hdr_pipeline[1].Create(sd); md::load::Step("scene pipelines");
     }
 
     // G-3: Water plane (translucent, depth test ON, depth write OFF)
@@ -543,9 +550,9 @@ void SceneRender::Init() {
         wd.raster.depth_write  = false;
         wd.raster.cull_back    = false;
         wd.layout.count        = 0;
-        water_pipeline.Create(wd);
+        water_pipeline.Create(wd); md::load::Step("scene pipelines");
         wd.frag_path = "shaders/water_kenshi.frag"; wd.frag_samplers = 3;
-        water_kenshi_pipeline.Create(wd);
+        water_kenshi_pipeline.Create(wd); md::load::Step("scene pipelines");
         water_mask_ssbo.Init(kWaterMaskN * kWaterMaskN * (int)sizeof(float));
     }
 

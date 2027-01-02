@@ -92,7 +92,7 @@ void TownBuildings::Tick(float cam_x, float cam_z) {
     }
     // one zone loads at a time; meshes are made until BUDGET_MS is used (at least one), all GPU uploads of the frame in one batch
     {
-        const double BUDGET_MS = 3.0;
+        const double BUDGET_MS = md::load::g_loading ? 60.0 : 3.0;   // behind the loading picture nobody waits for a smooth frame
         GpuStaticBuffer::BeginUploadBatch();
         for (;;) {
             Zone* cur = nullptr;

@@ -20,6 +20,8 @@ bool WaitSwapchain();
 // the last pass on the swapchain, full size, no depth
 struct NpcHook { void* user; bool (*prepare)(void*, SDL_GPUCommandBuffer*); void (*fill)(void*, md::npcskin::Frame&);
     void (*ui_prepare)(void*, SDL_GPUCommandBuffer*); void (*ui_draw)(void*, SDL_GPUCommandBuffer*, SDL_GPURenderPass*); };
+// The renderer's one-time start work (pipelines, ground arrays, ground programs), before the first frame: between its steps the loading picture can still be shown.
+void Prewarm(const MdCamera& cam);
 void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs = nullptr, float now_s = 0.f);
 // comparisons in one running game (md.onepass_set / md.onepass_settings): key "nearlive" (metres), "grass", "grassvlight", "aa" (0 off, 1 CMAA 2, 2 FXAA), "expo", "sky" (0..2), "rocks", "npc" (bodies and hair), "scale" (0.5..1), "ui", "features" (map features with their own textures)
 bool Set(const char* key, float value);
