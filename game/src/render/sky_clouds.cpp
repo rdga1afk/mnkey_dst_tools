@@ -26,7 +26,7 @@ VSOut main(uint vid : SV_VertexID)
     float2 t = float2((vid << 1) & 2, vid & 2);
     float2 ndc = t * 2.0 - 1.0;
     o.pos = float4(ndc, 0.9999, 1.0);
-    o.dir = normalize(g_fwd.xyz + g_right.xyz * (ndc.x * g_proj.x * g_proj.y) + g_up.xyz * (ndc.y * g_proj.x));
+    o.dir = g_fwd.xyz + g_right.xyz * (ndc.x * g_proj.x * g_proj.y) + g_up.xyz * (ndc.y * g_proj.x);   // linear over the screen: the pixel stage normalises
     return o;
 }
 )HLSL";
