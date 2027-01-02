@@ -334,6 +334,7 @@ int main(int argc, char** argv)
         FS_END("RenderTotal");
         md::exitlog::Frame(++frames);
         if (md::load::g_loading && (md::load::g_world_ready || SDL_GetTicksNS() - load_loop_t0 > 60000000000ull)) {
+            if (!md::load::g_world_ready) fprintf(stderr, "[load] CAP: the world is not ready after 60 s, shown as it is\n");
             md::load::End();
 #ifdef MONKEY_DUST_EDITOR
             if (getenv("MD_LOAD_STILLS")) EditorScreenshot_RequestPending("temp_/load_first.png");   // the first picture the player sees (checked by owner_start_check.sh)

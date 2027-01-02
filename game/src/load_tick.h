@@ -15,16 +15,14 @@
 namespace md::load {
 
 // The bar follows the time line of the last start: every piece of work is a named mark ("name#k" for the k-th time a name is reached)
-// with the second it was reached, saved to ~/.cache/monkeydust/load_timeline_<renderer>.txt. The table below is for the first start only.
+// with the second it was reached, saved to <cache>/monkeydust/load_timeline_<renderer>.txt. The tables below (a warm start of 02.01, the long steps) are for the first start only.
 struct Mark { char key[72]; float end_s; };
 inline constexpr int kMaxMarks = 2048;
 inline Mark g_prev[kMaxMarks]; inline int g_nprev = 0;   // the last start
 inline Mark g_now[kMaxMarks];  inline int g_nnow = 0;    // this one
 struct First { const char* key; float end_s; };
-inline constexpr First kFirst[] = {
-    {"JobSystem::Init#1", 0.5f}, {"NpcRender::Init#1", 1.3f}, {"BiomeRegistry load#1", 1.9f}, {"TerrainAtlas_Load#1", 2.5f}, {"GraniteTerrainInit#1", 3.6f},
-    {"InitKenshiOverlay#1", 4.5f}, {"Init() total (props/water/sky/solid pipelines)#1", 7.5f}, {"game ready#1", 11.0f}, {"world#1", 17.0f},
-};
+inline constexpr First kFirstNew[] = { {"shader programs#1", 0.11f}, {"shader programs#2", 0.40f}, {"shader programs#4", 0.41f}, {"pipelines#2", 0.73f}, {"game data merge#15", 1.03f}, {"game data merge#16", 1.58f}, {"game data merge#56", 2.54f}, {"game data file#9", 2.82f}, {"BiomeRegistry load#1", 3.44f}, {"TerrainAtlas_Load#1", 4.65f}, {"terrain.Init#1", 6.15f}, {"InitKenshiOverlay#1", 6.45f}, {"game data merge#98", 7.05f}, {"game data merge#99", 7.72f}, {"game data merge#112", 8.01f}, {"pipelines#25", 8.41f}, {"game data file#20", 10.03f}, {"game data records#137", 10.70f}, {"shader programs#44", 12.64f}, {"shader programs#45", 13.18f}, {"game data merge#224", 13.96f}, {"world#1", 14.43f} };
+inline constexpr First kFirstOld[] = { {"shader programs#1", 0.09f}, {"shader programs#2", 0.38f}, {"shader programs#4", 0.40f}, {"pipelines#2", 0.80f}, {"game data records#17", 1.01f}, {"game data records#18", 1.72f}, {"game data merge#28", 2.05f}, {"game data file#5", 2.31f}, {"game data merge#56", 2.71f}, {"game data file#9", 3.04f}, {"game data merge#84", 3.50f}, {"BiomeRegistry load#1", 3.76f}, {"TerrainAtlas_Load#1", 4.76f}, {"terrain.Init#1", 6.22f}, {"InitKenshiOverlay#1", 6.52f}, {"game data records#100", 7.01f}, {"game data records#101", 7.81f}, {"game data merge#121", 10.09f}, {"game data merge#122", 10.92f}, {"game data merge#168", 12.29f}, {"shader programs#22", 12.75f}, {"world#1", 14.15f} };
 inline char g_file[512] = "";
 
 inline bool     g_active = false, g_quit_ok = false;
@@ -61,15 +59,23 @@ inline void Reach(const char* name) {
 
 inline void LoadTimeline() {
     const char* home = getenv("HOME");
+    const char* xdg = getenv("XDG_CACHE_HOME");
+    const char* full = getenv("MD_ONEPASS_FULL");
+    const bool one_pass = full && strcmp(full, "0") != 0;
     g_nprev = 0;
-    if (home) {
-        snprintf(g_file, sizeof g_file, "%s/.cache/monkeydust/load_timeline_%s.txt", home, getenv("MD_ONEPASS_FULL") ? "new" : "old");
+    if ((xdg && xdg[0]) || home) {
+        char dir[400];
+        if (xdg && xdg[0]) snprintf(dir, sizeof dir, "%s/monkeydust", xdg); else snprintf(dir, sizeof dir, "%s/.cache/monkeydust", home);
+        snprintf(g_file, sizeof g_file, "%s/load_timeline_%s.txt", dir, one_pass ? "new" : "old");
         if (FILE* f = fopen(g_file, "r")) {
             while (g_nprev < kMaxMarks && fscanf(f, "%f\t%71[^\n]\n", &g_prev[g_nprev].end_s, g_prev[g_nprev].key) == 2) ++g_nprev;
             fclose(f);
         }
     }
-    if (g_nprev == 0) for (const First& x : kFirst) { snprintf(g_prev[g_nprev].key, sizeof g_prev[0].key, "%s", x.key); g_prev[g_nprev++].end_s = x.end_s; }
+    if (g_nprev == 0) {
+        auto first = [](const auto& t) { for (const First& x : t) { snprintf(g_prev[g_nprev].key, sizeof g_prev[0].key, "%s", x.key); g_prev[g_nprev++].end_s = x.end_s; } };
+        if (one_pass) first(kFirstNew); else first(kFirstOld);
+    }
 }
 
 inline void SaveTimeline() {
