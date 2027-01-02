@@ -275,6 +275,8 @@ struct SceneRender {
 
     // Player solid sphere
     bool            scene_init      = false;
+    bool            world_data_done   = false;
+    bool            world_chunks_done = false;
 
     // Camera recording
     GpuColorTexture cam_idle_tex;
@@ -289,6 +291,11 @@ struct SceneRender {
     float brush_str    = 3.f;
 
     void Init();
+    // What the world needs and drawing does not: window offsets, biomes, height atlas, terrain chunks with their physics ground, TerrainQuery. No device call.
+    // Needs JoltWorld initialised. Init() runs the same two halves itself.
+    void InitWorld();
+    void InitWorldData();
+    void InitWorldChunks();
     void Shutdown();
     void StartRecording();
     void StopRecording();

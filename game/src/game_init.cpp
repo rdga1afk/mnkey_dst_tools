@@ -1,6 +1,8 @@
 #include <monkey_dust/io/data_files.h>
 #include "game_common.h"
 #include "load_tick.h"
+#include <monkey_dust/physics/jolt_world.h>
+#include <monkey_dust/physics/ragdoll.h>
 #include "render/first_run_dialog.h"
 #include "render/town_buildings.h"
 #include "render/town_foliage.h"
@@ -172,6 +174,8 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     // (see docs/VISUAL_GAP_ANALYSIS.md §9.3) -- the only correlating factor
     // is pipeline-creation order/count, so creating it first sidesteps the
     // trigger without touching the pipeline itself.
+    JoltWorld::Get().Init(512);   // world state, needed by the terrain's physics ground with or without a device
+    RagdollSystem::Get().Init("game/data/props/md_human.glb");   // needs JoltWorld
     if (md::GpuDevice::Get().IsReady()) {
         NpcRender::Get().Init();
         _gmark("NpcRender::Init");

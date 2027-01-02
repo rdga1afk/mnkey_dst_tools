@@ -138,6 +138,110 @@ void SceneRender::StopRecording() {
 
 void SceneRender::WaitRecordingChild() {}   // no child process any more: the encoder threads are joined in bugcap::Stop
 
+// ── The part of the start the world needs without a device ──────────────
+// Init calls the two halves where the code stood; only the TerrainQuery init now follows the chunk loop at once, before the renderer's own loads.
+
+static std::chrono::steady_clock::time_point s_startup_t0;
+static void StartupMark(const char* label) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_startup_t0).count();
+    fprintf(stdout, "[STARTUP-TIMING] %-28s %8.1fms\n", label, ms);
+    md::load::Step(label);
+}
+
+void SceneRender::InitWorldData() {
+    if (world_data_done) return;
+    world_data_done = true;
+    // Sync zone_ox/oz from the saved world state so the terrain loads the correct
+    // Kenshi zone heightmaps and the atlas UV samples the right biome colours.
+    {
+        ZoneRecord* nz = WorldRegistry::Get().Find(WorldRegistry::Get().CurrentZone());
+        if (nz && nz->grid_x > 0) {
+            zone_ox = nz->grid_x - TNKN / 2;
+            zone_oz = nz->grid_z - TNKN / 2;
+        } else {
+            // Fresh game, no save: current_zone_ is still its "border_zone"
+            // default (not a real registered zone), so the block above
+            // left zone_ox/oz at whatever they were already initialised to
+            // (the real spawn zone). Sync current_zone_ to match NOW, so
+            // the world map's exact player marker (WorldMapUI's state==2
+            // branch) is correct from frame 1 instead of only after the
+            // player's first real zone-boundary crossing (HandleTerrainStreaming
+            // in main.cpp does the same sync for every crossing after this).
+            if (ZoneRecord* cz = WorldRegistry::Get().FindByGrid(
+                    zone_ox + TNKN / 2, zone_oz + TNKN / 2))
+                WorldRegistry::Get().SetCurrentZone(cz->name);
+        }
+    }
+
+    // MD_START_WORLD=<x>,<z> (world metres): the window is built around that point (md.sh starts at the Hub town)
+    if (const char* sw = getenv("MD_START_WORLD")) {
+        float wx = 0, wz = 0;
+        if (sscanf(sw, "%f,%f", &wx, &wz) == 2) { zone_ox = (int)floorf(wx / CHUNK_SIZE) - TNKN / 2; zone_oz = (int)floorf(wz / CHUNK_SIZE) - TNKN / 2; }
+    }
+
+    // Real per-biome data (ground textures, colours) lives in a private data
+    // file, not compiled into the public engine/tools repos — see
+    // docs/ENGINE_AUDIT.md / TERRAIN_FIX_PROMPT.md for the rationale. Must
+    // load before any TerrainGen_Build call resolves a biome.
+    // ground textures: the original install (KENSHI_DIR, data/newland/land/textures), else the old mirror
+    const std::string ground_tex_dir = md::KenshiDir().empty() ? std::string("tmp_/kenshi_re/terrain_textures") : md::KenshiDir() + "/data/newland/land/textures";
+    BiomeRegistry::Get().LoadPreferFcs("game/data/biome_table.txt", ground_tex_dir.c_str());  // FCS first, the generated table as fallback
+    StartupMark("BiomeRegistry load");
+
+    md::load::Aside([] { TerrainAtlas_Load("game/data/terrain/world_hmap"); });
+    StartupMark("TerrainAtlas_Load");
+}
+
+void SceneRender::InitWorldChunks() {
+    if (world_chunks_done) return;
+    world_chunks_done = true;
+    TerrainGenParams tgp = TerrainGenParams::ProcWorld();
+    tgp.nav_cs         = 50.0f;
+    tgp.nav_ch         = 1.0f;
+    tgp.world_offset_x = tnoff_x;
+    tgp.world_offset_z = tnoff_z;
+    tgp.force_noise    = false;
+    tgp.zone_origin_x  = zone_ox;
+    tgp.zone_origin_z  = zone_oz;
+
+    auto upload_chunk = [&](int cx, int cz, ChunkCoord coord) {
+        TerrainGen_Build(terrain_chunks[cz][cx], coord, tgp);
+        TerrainGen_Upload(terrain_chunks[cz][cx]);
+        auto& chunk = terrain_chunks[cz][cx];
+        if (!chunk.loaded) return;
+        JoltWorld::Get().RemoveBody(terrain_jolt_ids[cz][cx]);
+        terrain_jolt_ids[cz][cx] = JoltWorld::Get().AddTerrainMesh(
+            chunk.heightmap.h, TERRAIN_GRID, TERRAIN_STEP,
+            chunk.center_x - CHUNK_SIZE * 0.5f,
+            chunk.center_z - CHUNK_SIZE * 0.5f);
+    };
+
+    int loaded_count = 0;
+    for (int cz = 0; cz < TNKN; ++cz)
+        for (int cx = 0; cx < TNKN; ++cx) {
+            upload_chunk(cx, cz, {cx, cz});
+            md::load::Part("terrain chunks", cz * TNKN + cx + 1, TNKN * TNKN);
+            if (terrain_chunks[cz][cx].loaded) ++loaded_count;
+        }
+    StartupMark("81-chunk build+upload loop");
+
+    fprintf(stdout, "[Game] Terrain: %d/%d chunks ready (%.0f×%.0fm)\n",
+            loaded_count, TNKN * TNKN,
+            (float)TNKN * CHUNK_SIZE, (float)TNKN * CHUNK_SIZE);
+
+    TerrainQuery::Get().Init(&terrain_chunks[0][0], TNKN,
+                              CHUNK_SIZE, tnoff_x, tnoff_z,
+                              base_cx, base_cz, zone_ox, zone_oz);
+    PhysicsTerrainRegion::Get().SetOrigin(
+        tnoff_x, tnoff_z, zone_ox * CHUNK_SIZE, zone_oz * CHUNK_SIZE);
+}
+
+void SceneRender::InitWorld() {
+    s_startup_t0 = std::chrono::steady_clock::now();
+    InitWorldData();
+    InitWorldChunks();
+}
+
 // ── SceneRender::Init ────────────────────────────────────────────────────────
 
 void SceneRender::Init() {
@@ -180,53 +284,10 @@ void SceneRender::Init() {
     // Kept as a permanent, low-cost diagnostic (matches "[Game] Terrain:
     // N/N chunks ready" below) rather than removed, so future startup-time
     // regressions are visible without re-instrumenting.
-    auto _t0 = std::chrono::steady_clock::now();
-    auto _mark = [&](const char* label) {
-        double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - _t0).count();
-        fprintf(stdout, "[STARTUP-TIMING] %-28s %8.1fms\n", label, ms);
-        md::load::Step(label);
-    };
+    s_startup_t0 = std::chrono::steady_clock::now();
+    auto _mark = StartupMark;
 
-    // Sync zone_ox/oz from the saved world state so the terrain loads the correct
-    // Kenshi zone heightmaps and the atlas UV samples the right biome colours.
-    {
-        ZoneRecord* nz = WorldRegistry::Get().Find(WorldRegistry::Get().CurrentZone());
-        if (nz && nz->grid_x > 0) {
-            zone_ox = nz->grid_x - TNKN / 2;
-            zone_oz = nz->grid_z - TNKN / 2;
-        } else {
-            // Fresh game, no save: current_zone_ is still its "border_zone"
-            // default (not a real registered zone), so the block above
-            // left zone_ox/oz at whatever they were already initialised to
-            // (the real spawn zone). Sync current_zone_ to match NOW, so
-            // the world map's exact player marker (WorldMapUI's state==2
-            // branch) is correct from frame 1 instead of only after the
-            // player's first real zone-boundary crossing (HandleTerrainStreaming
-            // in main.cpp does the same sync for every crossing after this).
-            if (ZoneRecord* cz = WorldRegistry::Get().FindByGrid(
-                    zone_ox + TNKN / 2, zone_oz + TNKN / 2))
-                WorldRegistry::Get().SetCurrentZone(cz->name);
-        }
-    }
-
-    // MD_START_WORLD=<x>,<z> (world metres): the window is built around that point (md.sh starts at the Hub town)
-    if (const char* sw = getenv("MD_START_WORLD")) {
-        float wx = 0, wz = 0;
-        if (sscanf(sw, "%f,%f", &wx, &wz) == 2) { zone_ox = (int)floorf(wx / CHUNK_SIZE) - TNKN / 2; zone_oz = (int)floorf(wz / CHUNK_SIZE) - TNKN / 2; }
-    }
-
-    // Real per-biome data (ground textures, colours) lives in a private data
-    // file, not compiled into the public engine/tools repos — see
-    // docs/ENGINE_AUDIT.md / TERRAIN_FIX_PROMPT.md for the rationale. Must
-    // load before any TerrainGen_Build call resolves a biome.
-    // ground textures: the original install (KENSHI_DIR, data/newland/land/textures), else the old mirror
-    const std::string ground_tex_dir = md::KenshiDir().empty() ? std::string("tmp_/kenshi_re/terrain_textures") : md::KenshiDir() + "/data/newland/land/textures";
-    BiomeRegistry::Get().LoadPreferFcs("game/data/biome_table.txt", ground_tex_dir.c_str());  // FCS first, the generated table as fallback
-    _mark("BiomeRegistry load");
-
-    md::load::Aside([] { TerrainAtlas_Load("game/data/terrain/world_hmap"); });
-    _mark("TerrainAtlas_Load");
+    InitWorldData();
 
     // Ogre-quadtree (geomorph+skirts) terrain init (see terrain_granite_hmap's
     // doc comment, scene_render.h): one-time init of the static world-wide
@@ -308,37 +369,9 @@ void SceneRender::Init() {
     }
     _mark("GraniteTerrainInit");
 
+    InitWorldChunks();
+
     {
-        TerrainGenParams tgp = TerrainGenParams::ProcWorld();
-        tgp.nav_cs         = 50.0f;
-        tgp.nav_ch         = 1.0f;
-        tgp.world_offset_x = tnoff_x;
-        tgp.world_offset_z = tnoff_z;
-        tgp.force_noise    = false;
-        tgp.zone_origin_x  = zone_ox;
-        tgp.zone_origin_z  = zone_oz;
-
-        auto upload_chunk = [&](int cx, int cz, ChunkCoord coord) {
-            TerrainGen_Build(terrain_chunks[cz][cx], coord, tgp);
-            TerrainGen_Upload(terrain_chunks[cz][cx]);
-            auto& chunk = terrain_chunks[cz][cx];
-            if (!chunk.loaded) return;
-            JoltWorld::Get().RemoveBody(terrain_jolt_ids[cz][cx]);
-            terrain_jolt_ids[cz][cx] = JoltWorld::Get().AddTerrainMesh(
-                chunk.heightmap.h, TERRAIN_GRID, TERRAIN_STEP,
-                chunk.center_x - CHUNK_SIZE * 0.5f,
-                chunk.center_z - CHUNK_SIZE * 0.5f);
-        };
-
-        int loaded_count = 0;
-        for (int cz = 0; cz < TNKN; ++cz)
-            for (int cx = 0; cx < TNKN; ++cx) {
-                upload_chunk(cx, cz, {cx, cz});
-                md::load::Part("terrain chunks", cz * TNKN + cx + 1, TNKN * TNKN);
-                if (terrain_chunks[cz][cx].loaded) ++loaded_count;
-            }
-        _mark("81-chunk build+upload loop");
-
         terrain.Init();
         _mark("terrain.Init");
         terrain.InitKenshiOverlay("game/data/textures/md_terrain.dds");
@@ -464,15 +497,6 @@ void SceneRender::Init() {
         // driven by sun angle/time-of-day, NOT per-biome data — there is no
         // per-biome fog colour field in the real game to derive this from.
         // GraphicsSettings::fog_color keeps its single global default.
-        fprintf(stdout, "[Game] Terrain: %d/%d chunks ready (%.0f×%.0fm)\n",
-                loaded_count, TNKN * TNKN,
-                (float)TNKN * CHUNK_SIZE, (float)TNKN * CHUNK_SIZE);
-
-        TerrainQuery::Get().Init(&terrain_chunks[0][0], TNKN,
-                                  CHUNK_SIZE, tnoff_x, tnoff_z,
-                                  base_cx, base_cz, zone_ox, zone_oz);
-        PhysicsTerrainRegion::Get().SetOrigin(
-            tnoff_x, tnoff_z, zone_ox * CHUNK_SIZE, zone_oz * CHUNK_SIZE);
     }
 
     FeatureScatterSystem::Get().Init();  // real Kenshi features.dat scatter placement

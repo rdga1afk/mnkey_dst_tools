@@ -267,12 +267,6 @@ void NpcRender::Init() {
     // runtime calls (editor-preview only). Removed; face-morph and skin/hair
     // tint parity with the editor's Characters tab remain open follow-ups.
 
-    // Init Jolt Physics world
-    JoltWorld::Get().Init(512);
-
-    // Init ragdoll system (requires JoltWorld ready)
-    RagdollSystem::Get().Init("game/data/props/md_human.glb");
-
     // Combined vertex buffer stride=56: SkinVertex (52B: pos/norm/uv/joints/
     // weights) + pre-baked body color (4B RGBA8 UNORM) appended per vertex,
     // in ONE buffer/slot — see body_color_buf bake block above for why this
