@@ -22,7 +22,7 @@ struct PlanStep { int type = 0; float point[3] = { 0.f, 0.f, 0.f }; Target targe
 
 class Planner {
 public:
-    static constexpr int MAX_NODES = 128;   // DEVIATION: the original's search has no limit; a search that needs more nodes gives an empty plan (the largest vector uses 27)
+    static constexpr int MAX_NODES = 512;   // DEVIATION: the original's search has no limit; a search that needs more nodes gives an empty plan (random worlds reached 186)
     static constexpr int MAX_SLOTS = 7;     // the extra condition and up to six others
     static constexpr int MAX_CHILD = 8;     // up to seven makers of one condition, or the «nothing» node
 
@@ -52,6 +52,7 @@ public:
 
     int Steps() const { return n_steps_; }
     const PlanStep& Step(int i) const { return step_[i]; }   // in the order the tasks are queued: what has to be done first comes first in each path
+    bool Overflow() const { return full_; }                  // the search needed more room than our arrays have
     int Nodes() const { return n_; }                         // the nodes in the order they were built (for tests)
     int NodeType(int i) const { return node_[i].type; }
     const float* NodePoint(int i) const { return node_[i].point; }
