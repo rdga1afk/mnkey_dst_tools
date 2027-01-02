@@ -69,6 +69,9 @@ static void DrainPendingStreamRequests() {
     }
 }
 
+// Chunk requests not yet built: the ring above plus the worker's own. The windowless run waits until this is 0.
+int TerrainStreamingBacklog() { return s_pending_count + TerrainStreamQueue::Get().PendingCount(); }
+
 // ─── HandleTerrainStreaming ───────────────────────────────────────────────────
 // Shifts the 9×9 circular chunk window when the player drifts > 0.5 chunks
 // from the centre of the currently loaded terrain grid.

@@ -165,8 +165,9 @@ static void WriteFailureArtifact(const ScenarioConfig& cfg, const char* reason) 
 }
 
 // ── Driver loop ──────────────────────────────────────────────────────────────
-static void PollTerrainStreams() {
-    TerrainStreamQueue::Get().poll([](TerrainBuildSlot& s) {
+int TerrainStreamingBacklog();   // terrain_streaming.cpp
+static int PollTerrainStreams() {
+    return TerrainStreamQueue::Get().poll([](TerrainBuildSlot& s) {
         if (!s.chunk || !s.chunk->loaded) return;
         JoltWorld::Get().RemoveBody(*s.jolt_id);
         *s.jolt_id = JoltWorld::Get().AddTerrainMesh(
@@ -334,9 +335,18 @@ int RunScenarioMode(const ScenarioConfig& cfg,
 #endif
         // The world's own tick, without a frame (MD_NO_DEVICE, or MD_WORLD_TICK=1 to run it with a device too): navigation tiles around the player, the town's residents, the squad.
         // Every requested tile is in before the tick goes on, so a replay does not depend on how fast the worker thread was.
+        bool world_tick = false;
         {
             static const bool asked = getenv("MD_WORLD_TICK") && getenv("MD_WORLD_TICK")[0] == '1';
-            if (asked || !md::GpuDevice::Get().IsReady()) {
+            world_tick = asked || !md::GpuDevice::Get().IsReady();
+            if (world_tick) {
+                // the terrain window follows the player, and every chunk asked for is in before the tick goes on
+                int spun = 0;
+                for (; spun < 30000; ++spun) {
+                    HandleTerrainStreaming(cam_x, cam_z, gs);
+                    if (PollTerrainStreams() == 0) { if (TerrainStreamingBacklog() == 0) break; SDL_Delay(1); }
+                }
+                if (spun >= 30000) { printf("[Scenario] FAILED: terrain chunks did not arrive in 30 s\n"); WriteFailureArtifact(cfg, "terrain streaming timed out"); return 5; }
                 auto& nav = md::nav::NavWorld::Get();
                 const auto& sr = SceneRender::Get();
                 const auto& pwt = MdRegistry::Get().Handle(player_entity).get_mut<WorldTransform>();
@@ -357,7 +367,7 @@ int RunScenarioMode(const ScenarioConfig& cfg,
             }
         }
 
-        if (!cfg.headless && !flythrough_active) HandleTerrainStreaming(cam_x, cam_z, gs);
+        if (!world_tick && !cfg.headless && !flythrough_active) HandleTerrainStreaming(cam_x, cam_z, gs);
 #ifdef MONKEY_DUST_EDITOR
         if (!cfg.headless && flythrough_active) HandleFlythroughStreaming();
 #endif
@@ -377,7 +387,7 @@ int RunScenarioMode(const ScenarioConfig& cfg,
         // as main.cpp's call site (Jolt body swap + PropGen + TerrainQuery
         // re-init) so a --exec scenario's terrain streaming matches
         // interactive play instead of only half-completing.
-        if (!cfg.headless) PollTerrainStreams();
+        if (!world_tick && !cfg.headless) PollTerrainStreams();
 
         // RunScenarioMode never renders on its own (RunLogicTick only) — a
         // pending md.screenshot() needs an on-demand render+capture here.
