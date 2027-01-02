@@ -1,8 +1,8 @@
 #pragma once
 // A planned task becomes the character's current one, is looked at every tick, and ends (AI slice 1, row A4; contract and addresses in the private docs).
 // Behaviour fixed by vectors from the original's own functions (private tools_private/research/planner_body.py), the same cases as tools/tests/test_task_system.cpp.
-// Order inside one frame in the original: the character's movement and body, then the task tick (Tick), then the planner (Plan).
-// The drivers that decide WHEN the planner runs (they read the re-plan flag) are not ported here.
+// Order inside one frame in the original: the character's movement and body (Update, Sync), then the task tick (Tick), then the think (Think).
+// Think is the driver for a character whose only work is its queue of orders; the original's other sources of work (AI packages, standing jobs) are not ported.
 #include "planner.h"
 
 namespace md::ai {
@@ -16,6 +16,8 @@ struct Mover {
     bool (*arrived)(void* ctx) = nullptr;
     void (*go)(void* ctx, const float* point) = nullptr;
     void (*report_arrival)(void* ctx, const Target& target) = nullptr;
+    bool (*walking)(void* ctx) = nullptr;
+    bool (*at_point)(void* ctx, const float* point) = nullptr;
 };
 
 class TaskSystem {
@@ -27,6 +29,7 @@ public:
     // The planner on the front order; its plan goes to the plan queue and the first task is taken. Returns the plan's score, 0 = nothing was taken.
     float Plan(Planner& planner, const PlanWorld& world, const Mover& mover) {
         if (orders.Count() == 0) return 0.f;
+        orders.TakeReplan();
         replan_ = false;
         float score = planner.Plan(world, orders.At(0));
         n_plan_ = 0;
@@ -39,8 +42,24 @@ public:
     // Once a frame. A task whose result is true ends, but only after its first update has run.
     void Tick(const PlanWorld& world, const Mover& mover) {
         accepts_ = 0;
-        if (!has_task_) { replan_ = true; ++accepts_; return; }   // without a task the original tries its (here empty) standing list, and that try counts among the five
+        if (!has_task_ || !has_slot_) replan_ = true;
+        if (!has_task_) { ++accepts_; return; }   // without a task the original tries its (here empty) standing list, and that try counts among the five
         if (updated_ && ResultTrue(world, task_.type)) End(world, mover);
+    }
+
+    // Once a frame, after Tick. A new order (or a finished one) ends the running task and starts the front order again, even when it is the same work;
+    // without that the running task is only checked, and the planner is asked again only if the order it came from is no longer the front one.
+    void Think(Planner& planner, const PlanWorld& world, const Mover& mover) {
+        accepts_ = 0;
+        if (orders.TakeReplan()) { replan_ = true; has_slot_ = false; }
+        if (replan_) {
+            EndTask(mover);
+            has_slot_ = false;
+        } else if (has_task_) {
+            CheckTask(world, mover);
+        }
+        Drive(planner, world, mover);
+        if (!has_task_) has_slot_ = false;
     }
 
     // The move task's own step, once a frame: ask the movement to go to the task's point, then notice that it arrived or stopped. Acted on at the next Sync.
@@ -65,6 +84,7 @@ public:
             arrived_flag_ = false;
             DropDoneOrder();
             replan_ = true;
+            has_slot_ = false;
         }
         arrived_flag_ = false;
         stopped_flag_ = false;
@@ -78,6 +98,7 @@ public:
         DropDoneOrder();
         EndTask(mover);
         replan_ = true;
+        has_slot_ = false;
         (void)world;
     }
 
@@ -121,6 +142,38 @@ private:
         return true;
     }
 
+    // The running task, once a frame while nothing asks for a new plan.
+    void CheckTask(const PlanWorld& world, const Mover& mover) {
+        if (updated_ && ResultTrue(world, task_.type)) { End(world, mover); return; }
+        if (mover.arrived(mover.ctx) && !mover.walking(mover.ctx) && !mover.at_point(mover.ctx, task_.point)) {   // the movement came to an end somewhere else
+            if (mover.report_arrival) mover.report_arrival(mover.ctx, task_.target);
+            arrived_flag_ = true;
+            return;
+        }
+        if (!ConditionsTrue(world, task_)) End(world, mover);
+    }
+
+    // The front order: dropped if done or worth nothing; kept if the running task already serves it; else planned. With nothing to do the movement is told to stop.
+    void Drive(Planner& planner, const PlanWorld& world, const Mover& mover) {
+        if (orders.Count() > 0) {
+            const Order& front = orders.At(0);
+            const bool served = has_task_ && Equivalent(front.type, front.target, front.point, task_);
+            // (done-and-served is here as in the original; the checks above end such a task first, so no vector reaches it)
+            if ((served && updated_ && ResultTrue(world, task_.type)) || !(world.score(world.ctx, front.type) > 0.f)) orders.PopFront();
+        }
+        if (orders.Count() > 0) {
+            const Order& front = orders.At(0);
+            if (has_slot_ && has_task_ && front.type == slot_type_ && front.target == slot_target_) return;
+            const int type = front.type;
+            const Target target = front.target;
+            if (Plan(planner, world, mover) > 0.f) {
+                has_slot_ = true; slot_type_ = type; slot_target_ = target;
+                return;
+            }
+        }
+        mover.stop(mover.ctx);
+    }
+
     void DropDoneOrder() {
         if (has_task_ && orders.Count() > 0 && Equivalent(orders.At(0).type, orders.At(0).target, orders.At(0).point, task_)) orders.PopFront();
     }
@@ -158,6 +211,9 @@ private:
     bool has_task_ = false;
     bool updated_ = false;
     bool replan_ = false;
+    bool has_slot_ = false;   // the order the running task came from
+    int slot_type_ = 0;
+    Target slot_target_;
     bool arrived_flag_ = false;
     bool stopped_flag_ = false;
     bool blocked_ = false;

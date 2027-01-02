@@ -76,6 +76,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_planner.cpp
     ${MD_UTEST_DIR}/test_task_system.cpp
     ${MD_UTEST_DIR}/test_movement.cpp
+    ${MD_UTEST_DIR}/test_think.cpp
     ${MD_UTEST_DIR}/test_human_body_build.cpp
     ${MD_UTEST_DIR}/test_dds_decode.cpp
     ${MD_UTEST_DIR}/test_overlay_mask_build.cpp

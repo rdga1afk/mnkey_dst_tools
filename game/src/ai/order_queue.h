@@ -35,7 +35,7 @@ public:
     void PopFront() {
         if (n_ == 0) return;
         for (int i = 1; i < n_; ++i) q_[i - 1] = q_[i];
-        --n_; replan_ = true;
+        --n_;   // an order that is done leaves quietly: whoever ended it asks for the new plan
     }
 
     int Count() const { return n_; }

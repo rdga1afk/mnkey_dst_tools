@@ -68,6 +68,15 @@ public:
         return path_busy == 1 && !moving && !pending;
     }
 
+    // Is the character at this point? A movement that says it has stopped counts as there; otherwise within 12 across and 20 up or down.
+    bool AtPoint(const float* point) const {
+        if (IsZero(point)) return false;
+        if (Stopped()) return true;
+        const float x = point[0] - position[0];
+        const float z = point[2] - position[2];
+        return x * x + z * z < 144.f && std::fabs(point[1] - position[1]) < 20.f;
+    }
+
 private:
     static bool IsZero(const float* p) { return p[0] == 0.f && p[1] == 0.f && p[2] == 0.f; }
     static void Copy(float* to, const float* from) { to[0] = from[0]; to[1] = from[1]; to[2] = from[2]; }
