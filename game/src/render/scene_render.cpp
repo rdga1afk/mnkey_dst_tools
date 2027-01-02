@@ -1,5 +1,6 @@
 #include <monkey_dust/io/kenshi_dir.h>
 #include <monkey_dust/io/data_files.h>
+#include "../load_hook.h"
 #include "scene_render.h"
 #include "splash_screen.h"
 #include <algorithm>
@@ -180,25 +181,11 @@ void SceneRender::Init() {
     // N/N chunks ready" below) rather than removed, so future startup-time
     // regressions are visible without re-instrumenting.
     auto _t0 = std::chrono::steady_clock::now();
-    int  _splash_inner_step = 0;
     auto _mark = [&](const char* label) {
         double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - _t0).count();
         fprintf(stdout, "[STARTUP-TIMING] %-28s %8.1fms\n", label, ms);
-        // This function alone is ~85-90% of total startup wall-clock
-        // (game_init.cpp's _gmark reserves the outer 12% for everything
-        // else) -- its own checkpoints below drive the splash bar through
-        // the remaining share. kInnerSteps == number of _mark(...) calls
-        // in this function (BiomeRegistry load .. "Init() total" below).
-        if (SplashScreen::Get().IsReady()) {
-            constexpr int   kInnerSteps = 13;
-            constexpr float kOuterShare = 0.12f;
-            ++_splash_inner_step;
-            float frac = kOuterShare + (1.f - kOuterShare) *
-                         (float)_splash_inner_step / (float)kInnerSteps;
-            SplashScreen::Get().SetProgress(frac);
-            SplashScreen::Get().Present();
-        }
+        md::load::Step(label);
     };
 
     // Sync zone_ox/oz from the saved world state so the terrain loads the correct
@@ -342,6 +329,7 @@ void SceneRender::Init() {
         for (int cz = 0; cz < TNKN; ++cz)
             for (int cx = 0; cx < TNKN; ++cx) {
                 upload_chunk(cx, cz, {cx, cz});
+                md::load::Part("terrain chunks", cz * TNKN + cx + 1, TNKN * TNKN);
                 if (terrain_chunks[cz][cx].loaded) ++loaded_count;
             }
         _mark("81-chunk build+upload loop");
@@ -350,8 +338,8 @@ void SceneRender::Init() {
         _mark("terrain.Init");
         terrain.InitKenshiOverlay("game/data/textures/md_terrain.dds");
         _mark("InitKenshiOverlay");
-        terrain.InitGroundTextureArray();
-        _mark("InitGroundTextureArray (2x125-layer DDS)");
+        // No InitGroundTextureArray in the game: both renderers take only the colour map and the overlay mask from the terrain
+        // renderer; the one pass that sampled the 2x125-layer arrays has no shader since 14.11 (coordinator 8286120369). The editor loads its own.
         terrain.InitDetailArray("", 1);   // a built-in 1-layer stub: no shader reads the array (#138), it only has to exist as a binding
         _mark("InitDetailArray (stub, 1 layer)");
         terrain.InitGroundBaked("game/data/textures/md_ground_baked.dds");

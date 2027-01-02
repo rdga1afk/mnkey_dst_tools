@@ -1,3 +1,4 @@
+#include "../load_hook.h"
 #include "town_buildings.h"
 #include <monkey_dust/io/kenshi_dir.h>
 #include <monkey_dust/world/zone_buildings.h>
@@ -103,6 +104,7 @@ void TownBuildings::Tick(float cam_x, float cam_z) {
                     z->hs->Begin(std::move(z->parts), std::move(z->prepared)); z->state = Zone::Loading; cur = z.get(); break;
                 }
             if (!cur) break;
+            md::load::Step("town zones");
             if (!cur->hs->Step()) { cur->state = Zone::Live; cur->parts.clear(); cur->parts.shrink_to_fit(); ++stats_.loaded_total; fprintf(stdout, "[Town] zone %d,%d live %llu frames after the request\n", cur->zx, cur->zz, (unsigned long long)(tick_ - cur->req_frame)); }
             if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= BUDGET_MS) break;
         }
