@@ -338,12 +338,10 @@ void SceneRender::Init() {
         _mark("terrain.Init");
         terrain.InitKenshiOverlay("game/data/textures/md_terrain.dds");
         _mark("InitKenshiOverlay");
-        // No InitGroundTextureArray in the game: both renderers take only the colour map and the overlay mask from the terrain
-        // renderer; the one pass that sampled the 2x125-layer arrays has no shader since 14.11 (coordinator 8286120369). The editor loads its own.
+        // No InitGroundTextureArray and no InitGroundBaked in the game: both renderers take only the colour map and the overlay mask from
+        // the terrain renderer; magenta layers in their place changed no pixel (coordinator 8296729474). The editor loads its own.
         terrain.InitDetailArray("", 1);   // a built-in 1-layer stub: no shader reads the array (#138), it only has to exist as a binding
         _mark("InitDetailArray (stub, 1 layer)");
-        terrain.InitGroundBaked("game/data/textures/md_ground_baked.dds");
-        _mark("InitGroundBaked");
         terrain.InitSteepnessSmoothed("game/data/textures/md_ground_steepness_smoothed.png");
         _mark("InitSteepnessSmoothed");
         terrain.InitBiomeBlend(md::KenshiLandFile("blendmap.png", "game/data/textures/md_biome_blend.png").c_str());
