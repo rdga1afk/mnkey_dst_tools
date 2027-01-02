@@ -41,6 +41,8 @@ public:
     void SetLight(const GroundLiveLightParams* p) { light_ = p; }   // null = no original light pass this frame
     // Release consumer (no translated resolve): inside the open ground pass, after Frame() of the same frame; false when nothing was lit this frame.
     bool DrawFog(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const GroundLiveFogParams& p, SDL_GPUTextureFormat cfmt, SDL_GPUTextureFormat dfmt) { return lit_frame_ && pass_.DrawFog(rp, cmd, last_frame_, p, cfmt, dfmt); }
+    // The one-time data and pipeline start, before the first frame (the loading picture can be shown between the steps).
+    void Prewarm(SDL_GPUDevice* dev);
     // DE-395 R10: the inputs of one biome list (the blendinfo cell under the camera, used for the whole view) for the one-pass renderer; loads the data and the layer arrays on first use (blocking)
     bool OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_z, const float cam[3], const float cam_dir[3], GroundLiveFrame& f, GroundLiveGroup& g);
     // the group of a slot of the last AssignSlots (the one-pass renderer draws the nodes of one slot with it); false = a layer array of the list is missing

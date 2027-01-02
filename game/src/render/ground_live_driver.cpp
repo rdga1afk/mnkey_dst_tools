@@ -1,6 +1,7 @@
 #include "dynres_sizes.h"
 #include "monkey_dust/render/ground_slot.h"
 #include "ground_live_driver.h"
+#include "../load_hook.h"
 #include "inverse_check.h"
 #include "sky_clouds.h"
 #include <monkey_dust/world/terrain_colour_dds.h>
@@ -66,6 +67,13 @@ bool GroundLiveDriver::OrigLight() { return GroundLiveOrigLightOn(); }
 const GroundLiveDriver::BiomeInfo* GroundLiveDriver::Find(int raw) const {
     for (const auto& kv : biome_of_) if (kv.first == raw) return &kv.second;
     return nullptr;
+}
+
+void GroundLiveDriver::Prewarm(SDL_GPUDevice* dev) {
+    if (!data_tried_) { data_tried_ = true; data_ok_ = InitData(); }
+    md::load::Step("ground data");
+    if (data_ok_ && !gpu_tried_) { gpu_tried_ = true; for (int& k : tier_k_) k = -1; gpu_ok_ = InitGpu(dev); }
+    md::load::Step("ground programs");
 }
 
 bool GroundLiveDriver::OnePassInputs(SDL_GPUDevice* dev, float abs_x, float abs_z, const float cam[3], const float cam_dir[3], GroundLiveFrame& f, GroundLiveGroup& g) {

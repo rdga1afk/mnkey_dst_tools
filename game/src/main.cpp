@@ -9,6 +9,7 @@
 #include "editor_screenshot.h"
 #endif
 #include "render/onepass.h"
+#include "render/ground_live_driver.h"
 #include <monkey_dust/io/data_files.h>
 #include <cstdio>
 
@@ -324,6 +325,7 @@ int main(int argc, char** argv)
 
         if (md::load::g_active && !md::load::g_loading) {   // before the first frame: the camera is set and no window image is held, so the picture can still be shown between the steps
             if (onepass::Enabled()) onepass::Prewarm(camera);
+            else if (md::GroundLiveDriver::Wanted()) md::GroundLiveDriver::Get().Prewarm(md::GpuDevice::Get().SDLDevice());
             md::load::BeginLoop();
             load_loop_t0 = SDL_GetTicksNS();
         }
