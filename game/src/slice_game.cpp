@@ -1,4 +1,5 @@
 #include "slice_game.h"
+#include "ai/order_spots.h"
 #include "ai/squad_ai.h"
 #include "game_common.h"
 #include <monkey_dust/nav/nav_world.h>
@@ -214,10 +215,18 @@ void AiOrigin() { ToAbs(0.f, 0.f, s_ai.origin_x, s_ai.origin_z); }
 void OrderMoveTo(float lx, float lz, bool walk, bool queue = false) {
     if (AiOn()) {
         AiOrigin();
-        for (int i = 0; i < s_squad.n; ++i) {
-            if (!s_squad.sel.Has(i + 1)) continue;
-            float p[3]; ToAbs(lx, lz, p[0], p[2]); p[1] = Ground(lx, lz, s_squad.c[i].pos[1]);
-            s_ai.OrderMove(i, p, walk, queue);
+        int who[md::world::kSliceMaxChars], n = 0;
+        for (int i = 0; i < s_squad.n; ++i) if (s_squad.sel.Has(i + 1)) who[n++] = i;
+        if (n == 0) return;
+        // each of the selected gets its own spot around the point (ai/order_spots.h). DEVIATION: «the first», who gets the point itself, is the lowest number here
+        float at[3]; ToAbs(lx, lz, at[0], at[2]); at[1] = Ground(lx, lz, s_squad.c[who[0]].pos[1]);
+        const float units[3] = { at[0] * md::ai::kUnitsPerMetre, at[1] * md::ai::kUnitsPerMetre, at[2] * md::ai::kUnitsPerMetre };
+        float spots[md::world::kSliceMaxChars][3];
+        md::ai::OrderSpots(units, n, spots);
+        for (int k = 0; k < n; ++k) {
+            float p[3] = { spots[k][0] / md::ai::kUnitsPerMetre, at[1], spots[k][2] / md::ai::kUnitsPerMetre };
+            float sx, sz; ToLocal(p[0], p[2], sx, sz); p[1] = Ground(sx, sz, at[1]);
+            s_ai.OrderMove(who[k], p, walk, queue);
         }
         return;
     }

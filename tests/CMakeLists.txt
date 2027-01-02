@@ -17,7 +17,7 @@ string(REGEX MATCH "// EDGE-SNAP-BEGIN[^\n]*\n(.*)// EDGE-SNAP-END" _md_unused "
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/edge_snap_shader.inc "${CMAKE_MATCH_1}")
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/ported_logic.cmake)
 md_ported_logic(${MD_UTEST_DIR}/test_order_queue.cpp ${MD_UTEST_DIR}/test_planner.cpp ${MD_UTEST_DIR}/test_task_system.cpp ${MD_UTEST_DIR}/test_movement.cpp
-    ${MD_UTEST_DIR}/test_think.cpp ${MD_UTEST_DIR}/test_squad_ai.cpp ${MD_UTEST_DIR}/test_walk.cpp)
+    ${MD_UTEST_DIR}/test_think.cpp ${MD_UTEST_DIR}/test_squad_ai.cpp ${MD_UTEST_DIR}/test_walk.cpp ${MD_UTEST_DIR}/test_order_spots.cpp)
 add_executable(md_tests
     ${MD_UTEST_DIR}/test_health_make.cpp
     ${MD_UTEST_DIR}/test_md_camera_translate.cpp
@@ -81,6 +81,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_movement.cpp
     ${MD_UTEST_DIR}/test_think.cpp
     ${MD_UTEST_DIR}/test_squad_ai.cpp
+    ${MD_UTEST_DIR}/test_order_spots.cpp
     ${MD_UTEST_DIR}/test_walk.cpp
     ${MD_UTEST_DIR}/test_nav_find_path.cpp
     ${MD_UTEST_DIR}/test_human_body_build.cpp
