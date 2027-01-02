@@ -7,12 +7,15 @@
 
 namespace md::ai {
 
-// What the task system asks of and tells to the body's movement; the movement itself is row A5.
+// What the task system asks of and tells to the body's movement (movement.h).
 struct Mover {
     void* ctx = nullptr;
-    bool (*moving)(void* ctx) = nullptr;
+    bool (*stopped)(void* ctx) = nullptr;
     void (*stop)(void* ctx) = nullptr;
     void (*prepare)(void* ctx) = nullptr;   // a move task starts: the old path is dropped and the speed mode reset
+    bool (*arrived)(void* ctx) = nullptr;
+    void (*go)(void* ctx, const float* point) = nullptr;
+    void (*report_arrival)(void* ctx, const Target& target) = nullptr;
 };
 
 class TaskSystem {
@@ -40,11 +43,39 @@ public:
         if (updated_ && ResultTrue(world, task_.type)) End(world, mover);
     }
 
-    void Updated() { updated_ = true; }   // the task's first update has run (row A5)
+    // The move task's own step, once a frame: ask the movement to go to the task's point, then notice that it arrived or stopped. Acted on at the next Sync.
+    void Update(const Mover& mover) {
+        if (!has_task_) return;
+        if (task_.point[0] == 0.f && task_.point[1] == 0.f && task_.point[2] == 0.f) arrived_flag_ = true;   // no point: nowhere to go
+        else mover.go(mover.ctx, task_.point);
+        updated_ = true;
+        if (mover.stopped(mover.ctx)) {
+            stopped_flag_ = true;
+        } else if (mover.arrived(mover.ctx)) {
+            if (mover.report_arrival) mover.report_arrival(mover.ctx, task_.target);
+            arrived_flag_ = true;
+        }
+    }
+
+    // The movement's next turn: what Update noticed is acted on. «Arrived» drops the order and asks for a new plan; «stopped» ends the task too.
+    void Sync(const PlanWorld& world, const Mover& mover) {
+        const bool arrived = arrived_flag_;
+        const bool stopped = stopped_flag_;
+        if (arrived) {
+            arrived_flag_ = false;
+            DropDoneOrder();
+            replan_ = true;
+        }
+        arrived_flag_ = false;
+        stopped_flag_ = false;
+        if (stopped) End(world, mover);
+    }
+
+    void Updated() { updated_ = true; }   // for tests: the task's first update has run
 
     // The current task is over: its order leaves the queue, then the next planned task is taken or a new plan is asked for.
     void End(const PlanWorld& world, const Mover& mover) {
-        if (has_task_ && orders.Count() > 0 && Equivalent(orders.At(0).type, orders.At(0).target, orders.At(0).point, task_)) orders.PopFront();
+        DropDoneOrder();
         EndTask(mover);
         replan_ = true;
         (void)world;
@@ -90,6 +121,10 @@ private:
         return true;
     }
 
+    void DropDoneOrder() {
+        if (has_task_ && orders.Count() > 0 && Equivalent(orders.At(0).type, orders.At(0).target, orders.At(0).point, task_)) orders.PopFront();
+    }
+
     bool Accept(const PlanWorld& world, const Mover& mover) {
         if (++accepts_ > 5) return false;   // at most five a tick
         while (n_plan_ > 0) {
@@ -113,7 +148,7 @@ private:
 
     void EndTask(const Mover& mover) {
         if (!has_task_) return;
-        if (mover.moving(mover.ctx)) mover.stop(mover.ctx);
+        if (mover.stopped(mover.ctx)) mover.stop(mover.ctx);   // so in the original: the stop is told to a movement that says it has stopped
         has_task_ = false;
     }
 
@@ -123,6 +158,8 @@ private:
     bool has_task_ = false;
     bool updated_ = false;
     bool replan_ = false;
+    bool arrived_flag_ = false;
+    bool stopped_flag_ = false;
     bool blocked_ = false;
     int accepts_ = 0;
     int serial_ = 0;

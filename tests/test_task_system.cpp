@@ -131,7 +131,7 @@ struct Replay {
     md::ai::PlanWorld pw; md::ai::Mover mover;
     Replay(const Case& c) {
         pw.ctx = &world; pw.met = Met; pw.score = Ten;
-        mover.ctx = &world; mover.moving = Moving; mover.stop = Stop; mover.prepare = Prepare;
+        mover.ctx = &world; mover.stopped = Moving; mover.stop = Stop; mover.prepare = Prepare;
         if (std::string(c.name) == "not_arrived_tick") world.state[1] = 0;   // the case starts with «not at the location»
     }
     void Do_(const Step& s) {
