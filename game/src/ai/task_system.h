@@ -98,7 +98,7 @@ private:
             --n_plan_;
             const OrderType* t = TypeOf(step.type);
             if (t && t->goal) { SetTask(world, mover, step); return true; }
-            if (!t || !ResultTrue(world, step.type)) { blocked_ = true; return false; }   // a preparation step already done is skipped
+            if (!t || (t->n_effects == 0 && t->extra.key == 0) || !ResultTrue(world, step.type)) { blocked_ = true; return false; }   // a preparation step already done is skipped (no vector)
         }
         return false;
     }
