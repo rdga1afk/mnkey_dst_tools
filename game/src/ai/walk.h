@@ -5,10 +5,8 @@
 // Values are single precision, as in the original; the order of the calls into WalkBody is the original's.
 #include <cmath>
 
-// No fused multiply-add here: the original rounds after each operation, and a «a*b - c» fused by our compiler turns two equal readings into a small speed.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("fp-contract=off")
+#ifndef MD_PORTED_LOGIC
+#error "ported game logic: list the including file in md_ported_logic() (tools/cmake/ported_logic.cmake)"
 #endif
 
 namespace md::ai {
@@ -189,7 +187,3 @@ private:
 };
 
 }  // namespace md::ai
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options
-#endif

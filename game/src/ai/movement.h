@@ -4,6 +4,10 @@
 // Not here: the walk itself (steering, speed over time, physics), and the path search, which is asked through MoveWorld (our navigation replaces the original's).
 #include <cmath>
 
+#ifndef MD_PORTED_LOGIC
+#error "ported game logic: list the including file in md_ported_logic() (tools/cmake/ported_logic.cmake)"
+#endif
+
 namespace md::ai {
 
 struct MoveWorld {

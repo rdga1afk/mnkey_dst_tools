@@ -6,6 +6,10 @@
 #include "order_queue.h"
 #include "planner_table.h"
 
+#ifndef MD_PORTED_LOGIC
+#error "ported game logic: list the including file in md_ported_logic() (tools/cmake/ported_logic.cmake)"
+#endif
+
 namespace md::ai {
 
 inline constexpr int kOrderNone = 0x68;   // stands for «nothing can make this true»: the only node with the zero point

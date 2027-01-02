@@ -5,6 +5,10 @@
 // Think is the driver for a character whose only work is its queue of orders; the original's other sources of work (AI packages, standing jobs) are not ported.
 #include "planner.h"
 
+#ifndef MD_PORTED_LOGIC
+#error "ported game logic: list the including file in md_ported_logic() (tools/cmake/ported_logic.cmake)"
+#endif
+
 namespace md::ai {
 
 // What the task system asks of and tells to the body's movement (movement.h).

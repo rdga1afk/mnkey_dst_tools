@@ -194,3 +194,6 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.16")
     endif()
     message(STATUS "[monkey_dust] game PCH: ENABLED")
 endif()
+
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/ported_logic.cmake)
+md_ported_logic(${CMAKE_CURRENT_LIST_DIR}/src/slice_game.cpp)

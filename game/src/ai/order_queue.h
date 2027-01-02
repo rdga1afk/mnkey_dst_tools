@@ -4,6 +4,10 @@
 // Slice 1 has the move order only. Orders that stand (a separate list, chosen by a flag of the order's type that the move order does not have) are not ported.
 #include <cstdint>
 
+#ifndef MD_PORTED_LOGIC
+#error "ported game logic: list the including file in md_ported_logic() (tools/cmake/ported_logic.cmake)"
+#endif
+
 namespace md::ai {
 
 inline constexpr int kOrderMove = 0x1d;
