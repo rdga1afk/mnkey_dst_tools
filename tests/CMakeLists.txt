@@ -72,6 +72,7 @@ add_executable(md_tests
     ${MD_UTEST_DIR}/test_ogre_static_mesh.cpp
     ${MD_UTEST_DIR}/test_kenshi_loading_screen.cpp
     ${MD_UTEST_DIR}/test_water_inputs.cpp
+    ${MD_UTEST_DIR}/test_order_queue.cpp
     ${MD_UTEST_DIR}/test_human_body_build.cpp
     ${MD_UTEST_DIR}/test_dds_decode.cpp
     ${MD_UTEST_DIR}/test_overlay_mask_build.cpp
