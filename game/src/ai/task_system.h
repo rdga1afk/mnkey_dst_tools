@@ -1,0 +1,131 @@
+#pragma once
+// A planned task becomes the character's current one, is looked at every tick, and ends (AI slice 1, row A4; contract and addresses in the private docs).
+// Behaviour fixed by vectors from the original's own functions (private tools_private/research/planner_body.py), the same cases as tools/tests/test_task_system.cpp.
+// Order inside one frame in the original: the character's movement and body, then the task tick (Tick), then the planner (Plan).
+// The drivers that decide WHEN the planner runs (they read the re-plan flag) are not ported here.
+#include "planner.h"
+
+namespace md::ai {
+
+// What the task system asks of and tells to the body's movement; the movement itself is row A5.
+struct Mover {
+    void* ctx = nullptr;
+    bool (*moving)(void* ctx) = nullptr;
+    void (*stop)(void* ctx) = nullptr;
+    void (*prepare)(void* ctx) = nullptr;   // a move task starts: the old path is dropped and the speed mode reset
+};
+
+class TaskSystem {
+public:
+    static constexpr int MAX_PLAN = Planner::MAX_NODES;
+
+    OrderQueue orders;
+
+    // The planner on the front order; its plan goes to the plan queue and the first task is taken. Returns the plan's score, 0 = nothing was taken.
+    float Plan(Planner& planner, const PlanWorld& world, const Mover& mover) {
+        if (orders.Count() == 0) return 0.f;
+        replan_ = false;
+        float score = planner.Plan(world, orders.At(0));
+        n_plan_ = 0;
+        for (int i = 0; score > 0.f && i < planner.Steps(); ++i) plan_[n_plan_++] = planner.Step(i);
+        if (score > 0.f && !Accept(world, mover)) score = 0.f;
+        if (!(score > 0.f)) n_plan_ = 0;
+        return score;
+    }
+
+    // Once a frame. A task whose result is true ends, but only after its first update has run.
+    void Tick(const PlanWorld& world, const Mover& mover) {
+        accepts_ = 0;
+        if (!has_task_) { replan_ = true; ++accepts_; return; }   // without a task the original tries its (here empty) standing list, and that try counts among the five
+        if (updated_ && ResultTrue(world, task_.type)) End(world, mover);
+    }
+
+    void Updated() { updated_ = true; }   // the task's first update has run (row A5)
+
+    // The current task is over: its order leaves the queue, then the next planned task is taken or a new plan is asked for.
+    void End(const PlanWorld& world, const Mover& mover) {
+        if (has_task_ && orders.Count() > 0 && Equivalent(orders.At(0).type, orders.At(0).target, orders.At(0).point, task_)) orders.PopFront();
+        EndTask(mover);
+        replan_ = true;
+        (void)world;
+    }
+
+    bool HasTask() const { return has_task_; }
+    const PlanStep& Task() const { return task_; }
+    int TaskSerial() const { return serial_; }     // counts the tasks started, so that «the same task goes on» can be seen
+    int Planned() const { return n_plan_; }
+    bool WantsPlan() const { return replan_; }
+    bool Blocked() const { return blocked_; }      // a planned preparation step was not done yet when its turn came
+
+private:
+    static const OrderType* TypeOf(int id) {
+        for (const OrderType& t : kOrderTypes) {
+            if (t.id == id) return &t;
+        }
+        return nullptr;
+    }
+
+    static bool ResultTrue(const PlanWorld& world, int type) {
+        const OrderType* t = TypeOf(type);
+        for (int i = 0; t && i < t->n_effects; ++i) {
+            if (!world.met(world.ctx, t->effects[i].key, t->effects[i].wanted)) return false;
+        }
+        return t != nullptr;
+    }
+
+    static bool ConditionsTrue(const PlanWorld& world, const PlanStep& s) {
+        const OrderType* t = TypeOf(s.type);
+        for (int i = 0; t && i < t->n_conds; ++i) {
+            if (!world.met(world.ctx, t->conds[i].key, t->conds[i].wanted)) return false;
+        }
+        if (t && t->extra.key != 0) return s.target.kind != 0xb && world.met(world.ctx, t->extra.key, t->extra.wanted);
+        return t != nullptr;
+    }
+
+    // The same work: same type and target, and for a type that takes its point and has no target, the same point.
+    static bool Equivalent(int type, const Target& target, const float* point, const PlanStep& task) {
+        if (type != task.type || !(target == task.target)) return false;
+        const OrderType* t = TypeOf(type);
+        if (t && t->needs_target && target.kind == 0xb) return point[0] == task.point[0] && point[1] == task.point[1] && point[2] == task.point[2];
+        return true;
+    }
+
+    bool Accept(const PlanWorld& world, const Mover& mover) {
+        if (++accepts_ > 5) return false;   // at most five a tick
+        while (n_plan_ > 0) {
+            const PlanStep step = plan_[0];
+            for (int i = 1; i < n_plan_; ++i) plan_[i - 1] = plan_[i];
+            --n_plan_;
+            const OrderType* t = TypeOf(step.type);
+            if (t && t->goal) { SetTask(world, mover, step); return true; }
+            if (!t || !ResultTrue(world, step.type)) { blocked_ = true; return false; }   // a preparation step already done is skipped
+        }
+        return false;
+    }
+
+    void SetTask(const PlanWorld& world, const Mover& mover, const PlanStep& step) {
+        if (has_task_ && Equivalent(step.type, step.target, step.point, task_)) return;   // the running task goes on
+        if (has_task_) EndTask(mover);
+        if (!ConditionsTrue(world, step)) { mover.stop(mover.ctx); return; }
+        task_ = step; has_task_ = true; updated_ = false; ++serial_;
+        mover.prepare(mover.ctx);
+    }
+
+    void EndTask(const Mover& mover) {
+        if (!has_task_) return;
+        if (mover.moving(mover.ctx)) mover.stop(mover.ctx);
+        has_task_ = false;
+    }
+
+    PlanStep plan_[MAX_PLAN];
+    int n_plan_ = 0;
+    PlanStep task_;
+    bool has_task_ = false;
+    bool updated_ = false;
+    bool replan_ = false;
+    bool blocked_ = false;
+    int accepts_ = 0;
+    int serial_ = 0;
+};
+
+}  // namespace md::ai

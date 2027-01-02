@@ -32,6 +32,11 @@ public:
         return true;
     }
     void Clear() { n_ = 0; replan_ = true; }
+    void PopFront() {
+        if (n_ == 0) return;
+        for (int i = 1; i < n_; ++i) q_[i - 1] = q_[i];
+        --n_; replan_ = true;
+    }
 
     int Count() const { return n_; }
     const Order& At(int i) const { return q_[i]; }
