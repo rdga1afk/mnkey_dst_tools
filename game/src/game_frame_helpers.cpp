@@ -1,3 +1,4 @@
+#include <monkey_dust/nav/nav_world.h>
 #include "game_common.h"
 #include <monkey_dust/render/ambient_probe.h>
 #include "render/ground_live_driver.h"
@@ -133,6 +134,7 @@ if (save_world) {
 // after the (much smaller) original GPU cleanup block, which apparently
 // never touched anything these workers actively use.
 TerrainStreamQueue::Get().stop();   // Item 5: join terrain worker thread
+md::nav::NavWorld::Get().SetEnabled(false, std::string());   // join the navmesh worker: without it the static destructor waits on its condition variable for ever
 JobSystem::Get().Shutdown();
 
 if (auto* dev = md::GpuDevice::Get().SDLDevice()) {

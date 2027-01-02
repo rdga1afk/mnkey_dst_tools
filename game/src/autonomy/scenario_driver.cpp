@@ -1,3 +1,5 @@
+#include "../slice_game.h"
+#include <monkey_dust/nav/nav_world.h>
 #include "autonomy/scenario_driver.h"
 #include "scripting/lua_scenario_api.h"
 #include <monkey_dust/scripting/lua_system.h>
@@ -330,6 +332,31 @@ int RunScenarioMode(const ScenarioConfig& cfg,
 #else
         bool flythrough_active = false;
 #endif
+        // The world's own tick, without a frame (MD_NO_DEVICE, or MD_WORLD_TICK=1 to run it with a device too): navigation tiles around the player, the town's residents, the squad.
+        // Every requested tile is in before the tick goes on, so a replay does not depend on how fast the worker thread was.
+        {
+            static const bool asked = getenv("MD_WORLD_TICK") && getenv("MD_WORLD_TICK")[0] == '1';
+            if (asked || !md::GpuDevice::Get().IsReady()) {
+                auto& nav = md::nav::NavWorld::Get();
+                const auto& sr = SceneRender::Get();
+                const auto& pwt = MdRegistry::Get().Handle(player_entity).get_mut<WorldTransform>();
+                const float ax = pwt.x - sr.tnoff_x + (float)sr.zone_ox * CHUNK_SIZE, az = pwt.z - sr.tnoff_z + (float)sr.zone_oz * CHUNK_SIZE;
+                int waited = 0;
+                for (; waited < 30000; ++waited) {
+                    nav.Tick(ax, az);
+                    if (!nav.Enabled() || nav.GetStats().tiles_requested == 0) break;
+                    SDL_Delay(1);
+                }
+                if (waited >= 30000) { printf("[Scenario] FAILED: navigation tiles did not arrive in 30 s\n"); WriteFailureArtifact(cfg, "navigation tiles timed out"); return 5; }
+                md::slice::TownNpcTick(player_entity);
+                if (md::slice::Enabled()) {
+                    static MdCamera unused_cam;
+                    float sx = cam_x, sz = cam_z;
+                    md::slice::Update(player_entity, unused_cam, md::slice::Input{}, LOGIC_TICK_S, sx, sz);
+                }
+            }
+        }
+
         if (!cfg.headless && !flythrough_active) HandleTerrainStreaming(cam_x, cam_z, gs);
 #ifdef MONKEY_DUST_EDITOR
         if (!cfg.headless && flythrough_active) HandleFlythroughStreaming();
@@ -382,6 +409,11 @@ int RunScenarioMode(const ScenarioConfig& cfg,
         // HasPending() alone already gates this to a no-op for the vast
         // majority of headless scenario runs that never call md.screenshot().
 #ifdef MONKEY_DUST_EDITOR
+        if (!md::GpuDevice::Get().IsReady() && (EditorScreenshot_HasPending() || g_scenario_render_frame_pending || g_scenario_burst_n > 0)) {
+            printf("[Scenario] FAILED: the script asks for a picture and there is no GPU device (MD_NO_DEVICE)\n");
+            WriteFailureArtifact(cfg, "picture asked without a device");
+            return 4;
+        }
         if (EditorScreenshot_HasPending() || g_scenario_render_frame_pending) {
             g_scenario_render_frame_pending = false;
             if (g_scenario_burst_paced) { static uint64_t paced_ns = 0; ScenarioPacedFrameWait(paced_ns); }   // md.set_burst_paced(true): the frame cap of the real loop also paces md.render_frame (owner 13.11: cap 60 for runs that do not measure frame cost)

@@ -215,6 +215,17 @@ void TownNpcTick(MdEntity player) {
 
 void TownNpcNow(MdEntity player) { const WorldTransform pt = MdRegistry::Get().Handle(player).get_mut<WorldTransform>(); TownNpcSpawn(pt.y); }   // md.town_npc_spawn (scenarios: RunScenarioMode does not run the game loop body)
 
+void OrderWorld(float ax, float az, bool walk) {
+    float lx, lz; ToLocal(ax, az, lx, lz);
+    OrderMoveTo(lx, lz, walk);
+}
+
+int WorldPositions(float* xyz, int max_chars) {
+    int n = 0;
+    for (; n < s_squad.n && n < max_chars; ++n) { ToAbs(s_squad.c[n].pos[0], s_squad.c[n].pos[2], xyz[n * 3], xyz[n * 3 + 2]); xyz[n * 3 + 1] = s_squad.c[n].pos[1]; }
+    return n;
+}
+
 void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float& cam_x, float& cam_z) {
     if (!s_init) { Spawn(player); s_init = true; s_squad.Click(0, false); }
     if (in.screen_w > 0 && in.screen_h > 0 && (in.lmb_click || in.rmb_click)) {

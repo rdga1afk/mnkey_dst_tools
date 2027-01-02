@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <monkey_dust/io/ogre_mesh.h>
 #include "lua_scenario_api_internal.h"
+#include "../slice_game.h"
 #include <SDL3/SDL.h>
 #include <monkey_dust/nav/nav_world.h>
 #include <monkey_dust/io/kenshi_dir.h>
@@ -445,6 +446,19 @@ static int l_md_set_terrain_ambientmap(lua_State* L) {
     return 0;
 }
 
+// md.slice_order(x, z [, walk]) / md.slice_positions() -> { {x, y, z}, ... }: the squad of MD_SLICE=1 in world metres.
+static int l_md_slice_order(lua_State* L) { md::slice::OrderWorld((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), lua_toboolean(L, 3) != 0); return 0; }
+static int l_md_slice_positions(lua_State* L) {
+    static float p[64 * 3]; const int n = md::slice::WorldPositions(p, 64);
+    lua_createtable(L, n, 0);
+    for (int i = 0; i < n; ++i) {
+        lua_createtable(L, 3, 0);
+        for (int k = 0; k < 3; ++k) { lua_pushnumber(L, (lua_Number)p[i * 3 + k]); lua_rawseti(L, -2, k + 1); }
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
 // Times are taken at 1920x1080 only (the owner's monitor): every binding that hands a script a frame or GPU time ends the run with code 2 at another drawing size.
 template <lua_CFunction F>
 static int l_ms(lua_State* L) {
@@ -524,6 +538,8 @@ void RegisterLuaScenarioAPI(float* cam_x, float* cam_z) {
     sys.RegisterNamespaceFunction("set_camera_mode",     l_md_set_camera_mode);
     sys.RegisterNamespaceFunction("dump_state",          l_md_dump_state);
     sys.RegisterNamespaceFunction("state_hash",          l_md_state_hash);
+    sys.RegisterNamespaceFunction("slice_order",         l_md_slice_order);
+    sys.RegisterNamespaceFunction("slice_positions",     l_md_slice_positions);
     sys.RegisterNamespaceFunction("state_trace",         l_md_state_trace);
     sys.RegisterNamespaceFunction("log",                 l_md_log);
     sys.RegisterNamespaceFunction("set_vsync",           l_md_set_vsync);

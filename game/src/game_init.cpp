@@ -57,6 +57,11 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     md::RegisterCoreComponents();  // editor Inspector reflection (WorldTransform, ...)
     md::WarmUpEngineComponents();  // flecs type registration before any JobGraph batch (task #248)
     fprintf(stderr, "[monkeydust] %s\n", md_build_title);
+    // MD_NO_DEVICE=1 (with --exec only): no window, no audio, no GPU device; the world, physics, navigation and scripts run as they are.
+    const char* nd = getenv("MD_NO_DEVICE");
+    const bool no_device = g_no_dialogs && nd && nd[0] == '1';
+    if (no_device) fprintf(stderr, "[nodevice] no window, no GPU device\n");
+    if (!no_device) {
     window_init(0, 0, md_build_title);
     _gmark("window_init");
     input_init();
@@ -115,6 +120,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     }
     if (!g_no_dialogs) md::load::Begin(true);
     window_set_vsync(0);  // mailbox (supported on ANV); vsync FIFO has tearing bug on Intel
+    }   // !no_device
     // LoadFromCfg BEFORE Init() -- Init() reads cfg_worker_override_ to size
     // the worker pool. Was implemented but never wired up (dead code path);
     // wiring it lets game/data/tasks.cfg's worker_threads actually take
@@ -160,7 +166,7 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
     TransformSoA::Get().Init();
     _gmark("NavSystem::Init+StartWorker");
 
-    ParticleRenderer::Get().Init();
+    if (!no_device) ParticleRenderer::Get().Init();
     AnimationSoA::Get().Init();
     _gmark("AnimationSoA::Init+LoadClips");
     // 2026-09-04: NpcRender::Init() moved ahead of the light init.
@@ -186,6 +192,9 @@ void InitGame(MdEntity& player_entity, GameState& gs, MdCamera& camera, float& c
         SceneRender::Get().Init();
         _gmark("SceneRender::Init (see [STARTUP-TIMING] breakdown above)");
         if (!md::load::g_active) SplashScreen::Get().Shutdown();   // an interactive start keeps the screen until the first picture
+    } else {
+        SceneRender::Get().InitWorld();   // terrain, physics ground, TerrainQuery
+        _gmark("SceneRender::InitWorld");
     }
 
     camera.pos    = { 0.0f, 30.0f, 30.0f };
