@@ -23,6 +23,7 @@ inline constexpr Weight kWeights[] = {
 inline constexpr int kCount = int(sizeof(kWeights) / sizeof(kWeights[0]));
 
 inline bool     g_active = false, g_quit_ok = false;
+inline bool     g_present = true;   // false once the game loop renders: the frame holds the window's image, a second present there hung the main thread
 inline uint64_t g_start = 0, g_last = 0, g_drawn = 0, g_worst = 0;
 inline float    g_p = 0.f;
 inline char     g_worst_at[64] = "", g_at[64] = "";
@@ -54,7 +55,7 @@ inline void Pump(const char* at) {
         SDL_HideWindow(_wnd::ptr());
         std::_Exit(0);
     }
-    if (now - g_drawn < 100000000ull) return;
+    if (!g_present || now - g_drawn < 100000000ull) return;
     g_drawn = now;
     SplashScreen& sp = SplashScreen::Get();
     sp.SetProgress(g_p);

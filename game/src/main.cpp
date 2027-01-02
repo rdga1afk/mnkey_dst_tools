@@ -108,6 +108,7 @@ int main(int argc, char** argv)
     long frames = 0;
     md::load::Step("game ready");
     md::load::DropInput();
+    md::load::g_present = false;   // from here the renderer owns the window; the picture drawn last stays until the first frame
     while (!input_should_quit())
     {
         // Software frame cap — prevents GPU/CPU spinning even if vsync is delayed.
