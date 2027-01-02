@@ -287,17 +287,23 @@ void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float&
     }
     if (AiOn()) { AiOrigin(); md::ai::PathFn path; path.find = AiPath; s_ai.Tick(s_squad, path); }
     md::world::SliceTick(s_squad, dt);
+    for (int i = 0; i < s_squad.n; ++i) s_squad.c[i].pos[1] = Ground(s_squad.c[i].pos[0], s_squad.c[i].pos[2], s_squad.c[i].pos[1]);
+    if (AiOn()) s_ai.AfterStep(s_squad, dt);   // after the ground snap: the walk reads where the body really is
     auto& reg = MdRegistry::Get();
     float sx = 0.f, sz = 0.f; int cnt = 0;
     for (int i = 0; i < s_squad.n; ++i) {
         md::world::SliceChar& c = s_squad.c[i];
-        c.pos[1] = Ground(c.pos[0], c.pos[2], c.pos[1]);
         Put(i);
         const float vx = c.vel[0], vz = c.vel[2];
         auto& nav = reg.Handle(s_ent[i]).get_mut<NavAgent>();
         nav.is_moving = c.moving; nav.move_speed = c.moving ? (c.cap > md::world::kWalkCapDefault ? 2.f : 1.f) : 0.f;
         nav.desired_vel_x = vx; nav.desired_vel_z = vz;
         if (c.moving && (vx != 0.f || vz != 0.f)) reg.Handle(s_ent[i]).get_mut<WorldTransform>().rot_y = std::atan2(vx, vz);
+        if (AiOn() && s_ai.Used(i)) {   // the chain's characters animate and face by what the walk says
+            const md::ai::Walk& w = s_ai.Walking(i);
+            nav.is_moving = w.moving; if (!w.moving) nav.move_speed = 0.f;
+            if (w.moving && (w.facing.x != 0.f || w.facing.z != 0.f)) reg.Handle(s_ent[i]).get_mut<WorldTransform>().rot_y = std::atan2(w.facing.x, w.facing.z);
+        }
         if (s_squad.sel.Has(i + 1)) { sx += c.pos[0]; sz += c.pos[2]; ++cnt; }
     }
     if (cnt) { cam_x = sx / (float)cnt; cam_z = sz / (float)cnt; }

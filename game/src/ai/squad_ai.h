@@ -1,6 +1,7 @@
 #pragma once
 // The AI chain (order queue, planner, task system, movement) on the characters of the slice squad (AI slice 1, rows A4-A5 in the game and T3). Behind MD_AI=1 with MD_SLICE=1.
-// The walk itself is still the squad's own steering (slice_squad.h): the original's per-frame movement is not ported yet.
+// The walk is the ported per-frame one (walk.h) around a body of ours: the squad's own step (slice_squad.h) stands for the original's physics proxy.
+// DEVIATION: the body is not Havok; it is drawn where it is (the original draws it a little ahead, which is not used here).
 // Declared for slice 1 (a standing, healthy character): the five conditions of the move order are true and the order's score is 10; the original computes both.
 // DEVIATION: the path comes from our navigation; what its answer means for the movement's state is ours too: a path = moving, its end = «at the end of the path»,
 // no path = stopped, a tile not ready = asked again next frame.
@@ -10,6 +11,13 @@
 #include <monkey_dust/world/slice_squad.h>
 #include "movement.h"
 #include "task_system.h"
+#include "walk.h"
+
+// No fused multiply-add here: the original rounds after each operation, and a «a*b - c» fused by our compiler turns two equal readings into a small speed.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
 
 namespace md::ai {
 
@@ -35,7 +43,7 @@ public:
     bool OrderMove(int i, const float point_m[3], bool walk, bool queue) {
         if (i < 0 || i >= md::world::kSliceMaxChars) return false;
         Agent& a = agent_[i];
-        a.used = true; a.walk = walk;
+        a.used = true; a.slow = walk;
         const float p[3] = { point_m[0] * kUnitsPerMetre, point_m[1] * kUnitsPerMetre, point_m[2] * kUnitsPerMetre };
         return a.ts.orders.Install(kOrderMove, Target{}, p, !queue);
     }
@@ -59,7 +67,22 @@ public:
     bool Used(int i) const { return i >= 0 && i < md::world::kSliceMaxChars && agent_[i].used; }
     const TaskSystem& Tasks(int i) const { return agent_[i].ts; }
     const Movement& Move(int i) const { return agent_[i].mv; }
+    const Walk& Walking(int i) const { return agent_[i].walk; }
     void Reset() { for (Agent& a : agent_) a = Agent{}; }
+
+    // After the squad's own step of the same frame: the walk reads where the body was and where it is now.
+    void AfterStep(md::world::SliceSquad& squad, float dt) {
+        for (int i = 0; i < squad.n; ++i) {
+            Agent& a = agent_[i];
+            if (!a.used) continue;
+            Body b;
+            b.self = this; b.ch = &squad.c[i];
+            b.at = { a.mv.position[0], a.mv.position[1], a.mv.position[2] };
+            a.walk.position = b.at;
+            a.walk.max_speed = a.walk.terrain_speed = squad.c[i].cap;
+            if (dt > 0.f) a.walk.Tick(b, dt, dt, 0.f);
+        }
+    }
 
     // The state of one character as text, read from the live objects. Points are in absolute metres. Returns the length (cut at size - 1).
     int Describe(const md::world::SliceSquad& squad, int i, char* out, int size) const {
@@ -79,7 +102,7 @@ public:
         else add("\ntask none #%d", a.ts.TaskSerial());
         add("\nmove mode %d, moving %d, path_state %d, path_busy %d\ndestination ", a.mv.mode, (int)a.mv.moving, a.mv.path_state, a.mv.path_busy);
         point(a.mv.destination);
-        add("\nspeed %.2f m/s\narrived %d stopped %d\n", std::sqrt(c.vel[0] * c.vel[0] + c.vel[2] * c.vel[2]), (int)a.mv.Arrived(), (int)a.mv.Stopped());
+        add("\nspeed %.2f m/s, walking %d\narrived %d stopped %d\n", a.walk.speed / kUnitsPerMetre, (int)a.walk.moving, (int)a.mv.Arrived(), (int)a.mv.Stopped());
         return n;
     }
 
@@ -98,6 +121,9 @@ public:
             if (a.ts.HasTask()) { mix((uint64_t)a.ts.Task().type); point(a.ts.Task().point); }
             point(a.mv.position); point(a.mv.requested); point(a.mv.destination);
             mix((uint64_t)a.mv.path_busy); mix((uint64_t)a.mv.path_state); mix((uint64_t)a.mv.moving);
+            const float w[5] = { a.walk.speed, a.walk.facing.x, a.walk.facing.z, a.walk.velocity.x, a.walk.velocity.z };
+            for (float f : w) { uint32_t u; std::memcpy(&u, &f, 4); mix(u); }
+            mix((uint64_t)a.walk.moving);
         }
         return h;
     }
@@ -105,14 +131,53 @@ public:
 
 private:
     struct Agent {
-        bool used = false, walk = false, walking = false;   // walking: the squad was given a path and has not reached its end
+        bool used = false, slow = false, walking = false;   // slow: ordered at a walk; walking: the squad was given a path and has not reached its end
         PathEnd end = PathEnd::kGoal;   // how the path being walked ends
         float nearest = 0.f;            // of the points where a short path ended, the closest one to the goal (metres from it)
         TaskSystem ts;
         Movement mv;
+        Walk walk;
         SquadAi* self = nullptr;
         md::world::SliceChar* ch = nullptr;
         PathFn path;
+    };
+
+    // The body of one character as the walk sees it. The squad's step has already moved it: «before» is the first reading, «after» everything past the path step.
+    struct Body final : WalkBody {
+        const SquadAi* self = nullptr;
+        const md::world::SliceChar* ch = nullptr;
+        WalkVec at;
+        bool stepped = false;
+        WalkVec Position() override {
+            if (!stepped) return at;
+            return { (ch->pos[0] + self->origin_x) * kUnitsPerMetre, ch->pos[1] * kUnitsPerMetre, (ch->pos[2] + self->origin_z) * kUnitsPerMetre };
+        }
+        WalkVec Velocity() override { return { ch->vel[0] * kUnitsPerMetre, ch->vel[1] * kUnitsPerMetre, ch->vel[2] * kUnitsPerMetre }; }
+        WalkVec Direction() override { return Velocity(); }
+        WalkVec Heading() override { return Velocity(); }
+        void PathStep(float) override { stepped = true; }
+        void Step(float) override { stepped = true; }
+        // what an order's walk of a free character does not use, or our body does itself
+        void SpeedLimit(float) override {}
+        void Flag(bool) override {}
+        void SetVelocity(const WalkVec&) override {}
+        void Drive(const WalkVec&, float) override {}
+        void Nudge() override {}
+        void MoveTo(const WalkVec&, int) override {}
+        bool Held() override { return false; }
+        bool SteerByOwner() override { return false; }
+        bool Fighting() override { return false; }
+        float WantedSpeed() override { return 0.f; }
+        WalkVec SteerPlain(float, const WalkVec&, const WalkVec&, bool, bool, float) override { return {}; }
+        WalkVec SteerAround(float, const WalkVec&, const WalkVec&, bool, bool, float) override { return {}; }
+        WalkVec SteerExtra(const WalkVec&, const WalkVec&) override { return {}; }
+        void SteerDone(const WalkVec&, bool) override {}
+        void AfterStep() override {}
+        void Animate(float, bool) override {}
+        void Face(const WalkVec&, const WalkVec&) override {}
+        void Forward(const WalkVec&) override {}
+        void Moved() override {}
+        void Report(float) override {}
     };
 
     static Agent& A(void* ctx) { return *static_cast<Agent*>(ctx); }
@@ -152,7 +217,7 @@ private:
         PathEnd end = PathEnd::kGoal;
         const int n = a.path.find(a.path.ctx, a.ch->pos, to, pts, md::world::kSliceMaxWaypoints, busy, end);
         if (n <= 0) return false;
-        a.ch->cap = md::world::MoveSpeedCap(a.walk ? 0 : 1, a.ch->cap, a.ch->walk_cap);
+        a.ch->cap = md::world::MoveSpeedCap(a.slow ? 0 : 1, a.ch->cap, a.ch->walk_cap);
         for (int k = 0; k < n; ++k) for (int c = 0; c < 3; ++c) a.ch->wps[k][c] = pts[k][c];
         a.ch->nwp = n; a.ch->wp = 0; a.ch->moving = true;
         a.end = end;
@@ -214,3 +279,7 @@ private:
 };
 
 }  // namespace md::ai
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif

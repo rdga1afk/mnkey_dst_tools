@@ -37,7 +37,7 @@ struct Rig {
         ai->origin_x = 9000.f; ai->origin_z = 15000.f;
         path.ctx = &reach; path.find = Straight;
     }
-    void Run(int ticks) { for (int t = 0; t < ticks; ++t) { ai->Tick(squad, path); md::world::SliceTick(squad, 0.1f); } }
+    void Run(int ticks) { for (int t = 0; t < ticks; ++t) { ai->Tick(squad, path); md::world::SliceTick(squad, 0.1f); ai->AfterStep(squad, 0.1f); } }
     void Order(float x, float z, bool queue = false) { const float p[3] = { x + ai->origin_x, 5.f, z + ai->origin_z }; ai->OrderMove(0, p, false, queue); }
     void ExpectIdle() {
         EXPECT_EQ(ai->Tasks(0).orders.Count(), 0);
@@ -53,8 +53,15 @@ TEST(SquadAi, OrderIsWalkedAndEnds) {
     ASSERT_TRUE(r.ai->Tasks(0).HasTask());
     EXPECT_EQ(r.ai->Tasks(0).Task().type, md::ai::kOrderMove);
     EXPECT_TRUE(r.squad.c[0].moving);
+    r.Run(20);
+    EXPECT_TRUE(r.ai->Walking(0).moving);
+    EXPECT_GT(r.ai->Walking(0).speed, 10.f);                              // units a second: more than 1 m/s
+    EXPECT_LE(r.ai->Walking(0).speed, r.squad.c[0].cap * 1.001f);
+    EXPECT_GT(r.ai->Walking(0).facing.x, 0.99f);                          // the goal lies along +x
     r.Run(400);
     r.ExpectIdle();
+    EXPECT_FALSE(r.ai->Walking(0).moving);
+    EXPECT_EQ(r.ai->Walking(0).speed, 0.f);
     EXPECT_FALSE(r.ai->Move(0).Stopped());   // a walk that ended well does not read as «no way»
     EXPECT_NEAR(r.squad.c[0].pos[0], 130.f, 1.2f);
     EXPECT_LT(r.squad.c[0].pos[0], 129.5f);   // ended by «is at the location» (12 units), not at the end of the path (0.3 m)

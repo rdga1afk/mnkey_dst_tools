@@ -5,6 +5,12 @@
 // Values are single precision, as in the original; the order of the calls into WalkBody is the original's.
 #include <cmath>
 
+// No fused multiply-add here: the original rounds after each operation, and a «a*b - c» fused by our compiler turns two equal readings into a small speed.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+
 namespace md::ai {
 
 struct WalkVec { float x = 0.f, y = 0.f, z = 0.f; };
@@ -183,3 +189,7 @@ private:
 };
 
 }  // namespace md::ai
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
