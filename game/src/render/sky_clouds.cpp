@@ -25,7 +25,7 @@ VSOut main(uint vid : SV_VertexID)
     VSOut o;
     float2 t = float2((vid << 1) & 2, vid & 2);
     float2 ndc = t * 2.0 - 1.0;
-    o.pos = float4(ndc, 0.9999, 1.0);
+    o.pos = float4(ndc, 1.0, 1.0);   // at the far plane: the ground at any distance is in front of the sky
     o.dir = g_fwd.xyz + g_right.xyz * (ndc.x * g_proj.x * g_proj.y) + g_up.xyz * (ndc.y * g_proj.x);   // linear over the screen: the pixel stage normalises
     return o;
 }
@@ -46,9 +46,13 @@ const char* kFsGlue = R"HLSL(
 [[vk::binding(2, 2)]] sampler2D g_tile;
 float4 main(float4 pos : SV_Position, [[vk::location(0)]] float3 dir : TEXCOORD0) : SV_Target0
 {
-    if (dir.y <= 0.002) discard;   // the layer exists above the horizon only
+    // The layer is a second pass on the SkyX dome, and the dome goes 12 rings of 90/83 degrees under the horizon (SkyX MeshManager: 95 circles, 70 segments,
+    // 12 below, and the vertices there keep their true direction). So the veil goes on down to -13.01 degrees and the ground covers it.
+    float3 d = normalize(dir);
+    if (d.y < -0.2252) discard;
+    if (abs(d.y) < 1e-5) d.y = 1e-5;
     float4 col;
-    main_fp(pos, normalize(dir), col, g_zenith.xyz, float3(0, 0, 0), g_sunc, g_a.x, float3(1, 1, 1), g_a.y, g_a.w, g_a.z, g_b.xy, g_b.z, g_b.w,
+    main_fp(pos, d, col, g_zenith.xyz, float3(0, 0, 0), g_sunc, g_a.x, float3(1, 1, 1), g_a.y, g_a.w, g_a.z, g_b.xy, g_b.z, g_b.w,
             float3(0.55, 0.55, 0.55), g_c.y, g_c.x, g_c.z, g_c.w, g_d.x, g_clouds, g_normal, g_tile);
     return float4(col.rgb * g_d.y, col.a);   // alpha is the blend weight
 }
