@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <monkey_dust/io/ogre_mesh.h>
 #include "lua_scenario_api_internal.h"
+#include <SDL3/SDL.h>
 #include <monkey_dust/nav/nav_world.h>
 #include <monkey_dust/io/kenshi_dir.h>
 #include <monkey_dust/world/zone_buildings.h>
@@ -444,6 +445,23 @@ static int l_md_set_terrain_ambientmap(lua_State* L) {
     return 0;
 }
 
+// Times are taken at 1920x1080 only (the owner's monitor): every binding that hands a script a frame or GPU time ends the run with code 2 at another drawing size.
+template <lua_CFunction F>
+static int l_ms(lua_State* L) {
+    int n = 0, w = 0, h = 0;
+    SDL_Window** ws = SDL_GetWindows(&n);
+    if (ws && n > 0) SDL_GetWindowSizeInPixels(ws[0], &w, &h);
+    SDL_free(ws);
+    if (n > 0 && (w != 1920 || h != 1080)) {
+        fprintf(stderr, "[ms] drawing size %dx%d, not 1920x1080: no times, exit 2\n", w, h);
+        lua_createtable(L, 0, 2);   // what md.quit(2) raises
+        lua_pushboolean(L, 1); lua_setfield(L, -2, "__md_quit");
+        lua_pushinteger(L, 2); lua_setfield(L, -2, "code");
+        return lua_error(L);
+    }
+    return F(L);
+}
+
 void RegisterLuaScenarioAPI(float* cam_x, float* cam_z) {
     s_cam_x = cam_x;
     s_cam_z = cam_z;
@@ -489,14 +507,14 @@ void RegisterLuaScenarioAPI(float* cam_x, float* cam_z) {
     sys.RegisterNamespaceFunction("place_window_on_largest_display", l_md_place_window_on_largest_display);
     sys.RegisterNamespaceFunction("proc_mem_kb",         l_md_proc_mem_kb);
     sys.RegisterNamespaceFunction("render_burst",        l_md_render_burst);
-    sys.RegisterNamespaceFunction("render_burst_ms",     l_md_render_burst_ms);
+    sys.RegisterNamespaceFunction("render_burst_ms",     l_ms<l_md_render_burst_ms>);
     sys.RegisterNamespaceFunction("render_burst_freq",   l_md_render_burst_freq);
     sys.RegisterNamespaceFunction("set_burst_paced",     l_md_set_burst_paced);
     sys.RegisterNamespaceFunction("set_render_dt",       l_md_set_render_dt);
-    sys.RegisterNamespaceFunction("render_burst_cpu_ms", l_md_render_burst_cpu_ms);
-    sys.RegisterNamespaceFunction("render_burst_path", l_md_render_burst_path);
-    sys.RegisterNamespaceFunction("render_burst_dynres", l_md_render_burst_dynres);
-    sys.RegisterNamespaceFunction("render_burst_stream_ms", l_md_render_burst_stream_ms);
+    sys.RegisterNamespaceFunction("render_burst_cpu_ms", l_ms<l_md_render_burst_cpu_ms>);
+    sys.RegisterNamespaceFunction("render_burst_path", l_ms<l_md_render_burst_path>);
+    sys.RegisterNamespaceFunction("render_burst_dynres", l_ms<l_md_render_burst_dynres>);
+    sys.RegisterNamespaceFunction("render_burst_stream_ms", l_ms<l_md_render_burst_stream_ms>);
     sys.RegisterNamespaceFunction("render_burst_stream", l_md_render_burst_stream);
     sys.RegisterNamespaceFunction("renderdoc_capture",   l_md_renderdoc_capture);
     sys.RegisterNamespaceFunction("dump_frame_stats",    l_md_dump_frame_stats);
@@ -512,9 +530,9 @@ void RegisterLuaScenarioAPI(float* cam_x, float* cam_z) {
     sys.RegisterNamespaceFunction("set_fps_cap",         l_md_set_fps_cap);
     sys.RegisterNamespaceFunction("set_view_distance",   l_md_set_view_distance);
     sys.RegisterNamespaceFunction("set_window_size",     l_md_set_window_size);
-    sys.RegisterNamespaceFunction("get_frame_ms",        l_md_get_frame_ms);
+    sys.RegisterNamespaceFunction("get_frame_ms",        l_ms<l_md_get_frame_ms>);
     sys.RegisterNamespaceFunction("set_gpu_sync_timing", l_md_set_gpu_sync_timing);
-    sys.RegisterNamespaceFunction("get_gpu_ms",          l_md_get_gpu_ms);
+    sys.RegisterNamespaceFunction("get_gpu_ms",          l_ms<l_md_get_gpu_ms>);
     sys.RegisterNamespaceFunction("gpu_poll",            l_md_gpu_poll);
     sys.RegisterNamespaceFunction("set_terrain_resolve_repeat", l_md_set_terrain_resolve_repeat);
     sys.RegisterNamespaceFunction("set_time_of_day", l_md_set_time_of_day);
