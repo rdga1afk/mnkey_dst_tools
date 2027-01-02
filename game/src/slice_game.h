@@ -5,6 +5,7 @@
 // the camera follows the selection centre.
 #include <monkey_dust/ecs/md_registry.h>
 #include <monkey_dust/render/md_camera.h>
+#include <cstdint>
 
 namespace md::slice {
 
@@ -18,7 +19,9 @@ void TownNpcNow(MdEntity player);                   // md.town_npc_spawn: the sa
 void TownNpcTick(MdEntity player);                  // MD_TOWN_NPC=1 (DE-364): once, when the player is near the Hub
 bool Enabled();                                    // getenv("MD_SLICE") == "1"
 void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float& cam_x, float& cam_z);   // spawns the squad on the first call; sets the camera centre
-void OrderWorld(float ax, float az, bool walk);     // md.slice_order: the same order as a right click, the goal in world metres; after the first Update
+void OrderWorld(float ax, float az, bool walk, bool queue);   // md.slice_order: the same order as a right click, the goal in world metres; after the first Update. queue: with MD_AI=1 only
+int Observe(int who, char* out, int size);          // md.observe: the AI chain's state of squad member `who` (0-based) as text, MD_AI=1; returns the length, 0 = nothing
+bool AiHash(uint64_t& h);                           // state_hash group «ai»: folds the chains' state into h; false when there is no chain
 int WorldPositions(float* xyz, int max_chars);      // md.slice_positions: x, y, z of the squad in world metres; returns how many
 
 }  // namespace md::slice

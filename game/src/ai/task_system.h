@@ -106,6 +106,7 @@ public:
     const PlanStep& Task() const { return task_; }
     int TaskSerial() const { return serial_; }     // counts the tasks started, so that «the same task goes on» can be seen
     int Planned() const { return n_plan_; }
+    const PlanStep& PlanAt(int i) const { return plan_[i]; }
     bool WantsPlan() const { return replan_; }
     bool Blocked() const { return blocked_; }      // a planned preparation step was not done yet when its turn came
 

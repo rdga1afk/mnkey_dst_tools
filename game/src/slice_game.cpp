@@ -1,4 +1,5 @@
 #include "slice_game.h"
+#include "ai/squad_ai.h"
 #include "game_common.h"
 #include <monkey_dust/nav/nav_world.h>
 #include <monkey_dust/io/kenshi_dir.h>
@@ -33,6 +34,8 @@ constexpr float kPickRadius = 1.2f;        // m around a character's centre, 1 m
 md::world::SliceSquad s_squad;
 MdEntity s_ent[md::world::kSliceMaxChars];
 bool s_init = false;
+bool AiOn() { static const bool on = [] { const char* e = std::getenv("MD_AI"); return e && e[0] == '1'; }(); return on; }   // MD_AI=1: orders go through the ported chain (ai/squad_ai.h)
+md::ai::SquadAi s_ai;
 
 // local (WorldTransform) <-> absolute metres, the relation md.spawn_npc / md.teleport_player use
 void ToAbs(float lx, float lz, float& ax, float& az) { auto& sr = SceneRender::Get(); ax = lx - sr.tnoff_x + (float)sr.zone_ox * CHUNK_SIZE; az = lz - sr.tnoff_z + (float)sr.zone_oz * CHUNK_SIZE; }
@@ -184,7 +187,28 @@ bool GroundPoint(const MdCamera& camera, const float o[3], const float d[3], flo
     return true;
 }
 
-void OrderMoveTo(float lx, float lz, bool walk) {
+// the chain's path: the install navmesh, points in the squad's metres
+int AiPath(void*, const float* from, const float* to, float (*out)[3], int max, bool& busy) {
+    float ax, az, bx, bz; ToAbs(from[0], from[2], ax, az); ToAbs(to[0], to[2], bx, bz);
+    float pts[md::world::kSliceMaxWaypoints * 3]; int n = 0; bool complete = false;
+    if (max > md::world::kSliceMaxWaypoints) max = md::world::kSliceMaxWaypoints;
+    if (!md::nav::NavWorld::Get().FindPath(ax, az, bx, bz, pts, max, &n, &complete, &busy)) return 0;
+    for (int k = 0; k < n; ++k) { ToLocal(pts[k * 3], pts[k * 3 + 2], out[k][0], out[k][2]); out[k][1] = pts[k * 3 + 1]; }
+    return n;
+}
+// where absolute metres are from the squad's metres, this frame
+void AiOrigin() { ToAbs(0.f, 0.f, s_ai.origin_x, s_ai.origin_z); }
+
+void OrderMoveTo(float lx, float lz, bool walk, bool queue = false) {
+    if (AiOn()) {
+        AiOrigin();
+        for (int i = 0; i < s_squad.n; ++i) {
+            if (!s_squad.sel.Has(i + 1)) continue;
+            float p[3]; ToAbs(lx, lz, p[0], p[2]); p[1] = Ground(lx, lz, s_squad.c[i].pos[1]);
+            s_ai.OrderMove(i, p, walk, queue);
+        }
+        return;
+    }
     const md::world::SliceChar* lead = nullptr;
     for (int i = 0; i < s_squad.n; ++i) if (s_squad.sel.Has(i + 1)) { lead = &s_squad.c[i]; break; }
     if (!lead) return;
@@ -215,9 +239,22 @@ void TownNpcTick(MdEntity player) {
 
 void TownNpcNow(MdEntity player) { const WorldTransform pt = MdRegistry::Get().Handle(player).get_mut<WorldTransform>(); TownNpcSpawn(pt.y); }   // md.town_npc_spawn (scenarios: RunScenarioMode does not run the game loop body)
 
-void OrderWorld(float ax, float az, bool walk) {
+void OrderWorld(float ax, float az, bool walk, bool queue) {
     float lx, lz; ToLocal(ax, az, lx, lz);
-    OrderMoveTo(lx, lz, walk);
+    OrderMoveTo(lx, lz, walk, queue);
+}
+
+int Observe(int who, char* out, int size) {
+    if (size > 0) out[0] = 0;
+    if (!AiOn() || !s_init) return 0;
+    AiOrigin();
+    return s_ai.Describe(s_squad, who, out, size);
+}
+
+bool AiHash(uint64_t& h) {
+    if (!AiOn() || !s_ai.Any()) return false;
+    h = s_ai.Hash(h);
+    return true;
 }
 
 int WorldPositions(float* xyz, int max_chars) {
@@ -228,11 +265,13 @@ int WorldPositions(float* xyz, int max_chars) {
 
 void Update(MdEntity player, MdCamera& camera, const Input& in, float dt, float& cam_x, float& cam_z) {
     if (!s_init) { Spawn(player); s_init = true; s_squad.Click(0, false); }
+    if (AiOn() && !md::nav::NavWorld::Get().Enabled()) md::nav::NavWorld::Get().SetEnabled(true, md::KenshiDir());   // the chain's walk needs the navmesh
     if (in.screen_w > 0 && in.screen_h > 0 && (in.lmb_click || in.rmb_click)) {
         float o[3], d[3]; PixelRay(camera, in, o, d);
         if (in.lmb_click) { const int i = PickChar(o, d); if (i >= 0) s_squad.Click(i, in.shift); }
         else { float gx, gz; if (GroundPoint(camera, o, d, gx, gz)) OrderMoveTo(gx, gz, in.shift); }
     }
+    if (AiOn()) { AiOrigin(); md::ai::PathFn path; path.find = AiPath; s_ai.Tick(s_squad, path); }
     md::world::SliceTick(s_squad, dt);
     auto& reg = MdRegistry::Get();
     float sx = 0.f, sz = 0.f; int cnt = 0;

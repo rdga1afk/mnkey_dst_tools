@@ -2,6 +2,7 @@
 #include "render/ground_live_driver.h"
 #include "render/onepass.h"
 #include "lua_scenario_api_internal.h"
+#include "../slice_game.h"
 #include "render/npc_render.h"
 #include "render/scene_render.h"
 #include "render/sky_clouds.h"
@@ -409,9 +410,10 @@ int l_md_dump_state(lua_State* L) {
 
 // ── md.state_hash() / md.state_trace(path) ────────────────────────────────────
 // Per-tick state hash for deterministic-replay checks (owner 31.10, OpenTTD / OpenRCT2 lesson): FNV-1a over the bit patterns of the simulation state, entities sorted by id,
-// one hash per component group so a divergence names the group. Groups: transform (WorldTransform), health, nav (NavAgent), phys (PhysicsAgent velocity / ground flag), rng (scenario RNG).
+// one hash per component group so a divergence names the group. Groups: transform (WorldTransform), health, nav (NavAgent), phys (PhysicsAgent velocity / ground flag), rng (scenario RNG),
+// and ai (orders, plan, task and movement of the AI chain; only with MD_AI=1, otherwise it stays at its start value and is not part of `all`).
 // md.state_trace(path) appends "tick all transform health nav phys rng" (hex) every scenario tick; md.state_trace(nil) stops. scripts/replay_diff.py compares two traces.
-struct StateHashes { uint64_t all, transform, health, nav, phys, rng; };
+struct StateHashes { uint64_t all, transform, health, nav, phys, rng, ai; };
 static inline void FnvU32(uint64_t& h, uint32_t v) { for (int i = 0; i < 4; ++i) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ull; } }
 static inline void FnvF(uint64_t& h, float f) { uint32_t u; memcpy(&u, &f, 4); FnvU32(h, u); }
 static StateHashes ComputeStateHashes() {
@@ -421,7 +423,7 @@ static StateHashes ComputeStateHashes() {
     static auto q_all = reg.Raw().query().all<MdManagedTag&>();
     MdEach(q_all, [&](MdEntity fe, const MdManagedTag&) { if (n < MAX_DUMP_ENTITIES) ids[n++] = fe.ToIntegral(); });
     for (int i = 1; i < n; ++i) { uint32_t key = ids[i]; int j = i - 1; while (j >= 0 && ids[j] > key) { ids[j + 1] = ids[j]; --j; } ids[j + 1] = key; }
-    StateHashes r{14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull};
+    StateHashes r{14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull, 14695981039346656037ull};
     for (int i = 0; i < n; ++i) {
         MdEntity e = reg.FromIndex(ids[i]); auto h = reg.Handle(e);
         FnvU32(r.transform, ids[i]); FnvU32(r.health, ids[i]); FnvU32(r.nav, ids[i]); FnvU32(r.phys, ids[i]);
@@ -432,6 +434,7 @@ static StateHashes ComputeStateHashes() {
     }
     FnvU32(r.rng, s_scenario_rng);
     for (uint64_t g : {r.transform, r.health, r.nav, r.phys, r.rng}) { FnvU32(r.all, (uint32_t)g); FnvU32(r.all, (uint32_t)(g >> 32)); }
+    if (md::slice::AiHash(r.ai)) { FnvU32(r.all, (uint32_t)r.ai); FnvU32(r.all, (uint32_t)(r.ai >> 32)); }
     return r;
 }
 static FILE* s_state_trace = nullptr;
@@ -445,7 +448,7 @@ int l_md_state_hash(lua_State* L) {
     const StateHashes h = ComputeStateHashes();
     char b[20]; lua_newtable(L);
     auto put = [&](const char* k, uint64_t v) { snprintf(b, sizeof b, "%016llx", (unsigned long long)v); lua_pushstring(L, b); lua_setfield(L, -2, k); };
-    put("all", h.all); put("transform", h.transform); put("health", h.health); put("nav", h.nav); put("phys", h.phys); put("rng", h.rng);
+    put("all", h.all); put("transform", h.transform); put("health", h.health); put("nav", h.nav); put("phys", h.phys); put("rng", h.rng); put("ai", h.ai);
     return 1;
 }
 int l_md_state_trace(lua_State* L) {
