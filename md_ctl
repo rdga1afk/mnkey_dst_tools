@@ -16,6 +16,7 @@ Usage:
   tools/md_ctl state
   tools/md_ctl gc [--days N]
   tools/md_ctl editor-exec "<lua code>" [--timeout SECONDS]
+  tools/md_ctl game-start [--headless] [--seed N] / game-exec "<lua>" [--timeout S] / game-stop
   tools/md_ctl doctor [--json]
   tools/md_ctl dash
 """
@@ -475,6 +476,113 @@ def cmd_gc(args) -> int:
     return 0
 
 
+# ── the link to a running game (AI slice 1, part T) ─────────────────────────
+GAME_CMD_DIR = REPO_ROOT / "tmp_" / "game_cmd"
+LINK_DIR = REPO_ROOT / "temp_" / "link"
+LINK_PID = LINK_DIR / "pid"
+
+
+def _game_pid():
+    """The process id of the game this tool started, if it is still that game."""
+    try:
+        pid = int(LINK_PID.read_text())
+        if b"link_serve.lua" in Path(f"/proc/{pid}/cmdline").read_bytes():
+            return pid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _game_send(lua, timeout):
+    """One command to the game: (ok, value, error). None when nothing answers in time."""
+    seq_path = GAME_CMD_DIR / "cmd.seq"
+    try:
+        seq = int(seq_path.read_text()) + 1
+    except (OSError, ValueError):
+        seq = 1
+    for name, text in (("cmd.lua", lua), ("cmd.seq", str(seq))):   # the number last: it says the command is there
+        tmp = GAME_CMD_DIR / (name + ".tmp")
+        tmp.write_text(text)
+        tmp.rename(GAME_CMD_DIR / name)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            data = json.loads((GAME_CMD_DIR / "result.json").read_text())
+        except (OSError, ValueError):
+            data = None
+        if data and data.get("seq") == seq:
+            return bool(data.get("ok")), data.get("value", ""), data.get("error", "")
+        time.sleep(0.01)
+    return None
+
+
+def cmd_game_start(args) -> int:
+    if _game_pid():
+        print("[md_ctl game-start] a game started by this tool is already running: game-stop first")
+        return 1
+    binary = Path(os.environ.get("MD_BIN", str(REPO_ROOT / "build" / "game" / "monkey_dust")))
+    if not binary.is_file():
+        print(f"[md_ctl game-start] no binary at {binary} (MD_BIN names another one)")
+        return 1
+    GAME_CMD_DIR.mkdir(parents=True, exist_ok=True)
+    LINK_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("cmd.seq", "cmd.lua", "result.json"):
+        (GAME_CMD_DIR / name).unlink(missing_ok=True)
+    env = dict(os.environ)
+    cmd = [str(binary), "--exec", "tests/scenarios/link_serve.lua", "--seed", str(args.seed), "--fast"]
+    if args.headless:
+        env["MD_NO_DEVICE"] = "1"
+        cmd.append("--headless")
+    log = open(LINK_DIR / "game.log", "wb")
+    proc = subprocess.Popen(cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    LINK_PID.write_text(str(proc.pid))
+    deadline = time.time() + args.timeout
+    while time.time() < deadline and proc.poll() is None:
+        if _game_send("return 'ready'", 1.0):
+            print(f"[md_ctl game-start] running, pid {proc.pid}; log {LINK_DIR / 'game.log'}")
+            return 0
+    print(f"[md_ctl game-start] the game did not answer (exit code {proc.poll()}); log {LINK_DIR / 'game.log'}")
+    if proc.poll() is None:
+        proc.kill()
+    return 1
+
+
+def cmd_game_exec(args) -> int:
+    if not _game_pid():
+        print("[md_ctl game-exec] no game started by this tool is running")
+        return 1
+    reply = _game_send(args.lua, args.timeout)
+    if reply is None:
+        print(f"[md_ctl game-exec] TIMEOUT after {args.timeout}s")
+        return 124
+    ok, value, error = reply
+    if ok:
+        if value:
+            print(value)
+        return 0
+    print(f"[md_ctl game-exec] ERROR: {error}")
+    return 1
+
+
+def cmd_game_stop(args) -> int:
+    pid = _game_pid()
+    if not pid:
+        print("[md_ctl game-stop] nothing to stop")
+        return 0
+    _game_send("md.link_stop()", 10.0)
+    for _ in range(200):
+        if not _game_pid():
+            break
+        time.sleep(0.05)
+    if _game_pid():
+        os.kill(pid, 9)
+        print(f"[md_ctl game-stop] pid {pid} did not leave on its own: killed")
+    LINK_PID.unlink(missing_ok=True)
+    (GAME_CMD_DIR / "cmd.lua").unlink(missing_ok=True)   # leave no command behind for the next game
+    print("[md_ctl game-stop] stopped")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="md_ctl", description=__doc__,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -532,6 +640,17 @@ def main() -> int:
     p.add_argument("lua")
     p.add_argument("--timeout", type=float, default=10.0)
     p.set_defaults(func=cmd_editor_exec)
+
+    p = sub.add_parser("game-start")
+    p.add_argument("--headless", action="store_true", help="no window, no GPU device")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--timeout", type=float, default=120.0)
+    p.set_defaults(func=cmd_game_start)
+    p = sub.add_parser("game-exec")
+    p.add_argument("lua")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(func=cmd_game_exec)
+    p = sub.add_parser("game-stop"); p.set_defaults(func=cmd_game_stop)
 
     args = ap.parse_args()
     return args.func(args)

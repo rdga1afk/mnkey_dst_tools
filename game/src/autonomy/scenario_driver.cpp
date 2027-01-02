@@ -32,6 +32,9 @@ extern bool g_terrain_lod_error;  // npc_render_frame_prep.cpp (#154)
 #include <monkey_dust/physics/physics_terrain_region.h>
 #include <monkey_dust/world/world_registry.h>
 #include "render/scene_render.h"
+#if defined(MONKEY_DUST_EDITOR) || defined(MD_PERF_TEST_HOOKS)
+#include "../ui_driver/game_cmd_file.h"
+#endif
 #include <monkey_dust/render/renderdoc_hook.h> // md.renderdoc_capture (2026-07-18 diag)
 
 // Defined (external linkage) in main.cpp — the interactive loop's per-frame
@@ -203,6 +206,9 @@ int RunScenarioMode(const ScenarioConfig& cfg,
 
     ScenarioRng_Seed(cfg.seed);
     RegisterLuaScenarioAPI(&cam_x, &cam_z);
+#if defined(MONKEY_DUST_EDITOR) || defined(MD_PERF_TEST_HOOKS)
+    GameCmdFile_RegisterLink();
+#endif
 
     // main.cpp's interactive loop resyncs cam_x/cam_z from the player
     // entity's real WorldTransform every frame (player_input.h's
@@ -271,7 +277,19 @@ int RunScenarioMode(const ScenarioConfig& cfg,
             return 124;
         }
 
-        LuaSystem::ScenarioResult r = LuaSystem::Get().ResumeScenario();
+        bool linked = false;
+#if defined(MONKEY_DUST_EDITOR) || defined(MD_PERF_TEST_HOOKS)
+        GameLink& link = GameCmdFile_Link();
+        if (link.serve) {   // the script has handed over: the world runs only the ticks asked for, and commands are read between them
+            while (!link.stop && link.steps == 0) { GameCmdFile_Poll(); SDL_Delay(2); }
+            if (link.stop) return 0;
+            --link.steps;
+            linked = true;
+        }
+#endif
+        LuaSystem::ScenarioResult r;
+        if (linked) r.status = LuaSystem::ScenarioStatus::Yielded;
+        else r = LuaSystem::Get().ResumeScenario();
 
         if (g_terrain_lod_error) {
             printf("[Scenario] FAILED: terrain LOD is on but unavailable (KENSHI_DIR / fullmap.tif, see the [TerrainLod] error); measuring on the flat tiling is refused\n");

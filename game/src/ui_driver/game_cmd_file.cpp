@@ -5,6 +5,10 @@
 #include <cstring>
 #include <sys/stat.h>
 #include <time.h>
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+}
 
 namespace {
 
@@ -36,7 +40,48 @@ long ReadSeqFile(const char* path) {
     return v;
 }
 
+GameLink s_link;
+char s_reply[16384];
+
+int L_link_serve(lua_State*) { s_link.serve = true; return 0; }
+int L_link_stop(lua_State*) { s_link.stop = true; return 0; }
+int L_step(lua_State* L) {
+    const lua_Integer n = luaL_optinteger(L, 1, 1);
+    if (n > 0) s_link.steps += static_cast<long>(n);
+    return 0;
+}
+int L_link_reply(lua_State* L) {
+    s_reply[0] = '\0';
+    if (!lua_isnoneornil(L, 1)) {
+        snprintf(s_reply, sizeof(s_reply), "%s", luaL_tolstring(L, 1, nullptr));
+        lua_pop(L, 1);
+    }
+    return 0;
+}
+
+// `text` as the inside of a JSON string; cut to fit.
+void JsonEscape(const char* text, char* out, size_t size) {
+    size_t n = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p && n + 7 < size; ++p) {
+        if (*p == '"' || *p == '\\') { out[n++] = '\\'; out[n++] = static_cast<char>(*p); }
+        else if (*p == '\n') { out[n++] = '\\'; out[n++] = 'n'; }
+        else if (*p < 0x20) n += static_cast<size_t>(snprintf(out + n, size - n, "\\u%04x", *p));
+        else out[n++] = static_cast<char>(*p);
+    }
+    out[n] = '\0';
+}
+
 } // namespace
+
+GameLink& GameCmdFile_Link() { return s_link; }
+
+void GameCmdFile_RegisterLink() {
+    LuaSystem& sys = LuaSystem::Get();
+    sys.RegisterNamespaceFunction("link_serve", L_link_serve);
+    sys.RegisterNamespaceFunction("link_stop", L_link_stop);
+    sys.RegisterNamespaceFunction("step", L_step);
+    sys.RegisterNamespaceFunction("link_reply", L_link_reply);
+}
 
 void GameCmdFile_Poll() {
     static bool s_dir_ready = false;
@@ -48,6 +93,7 @@ void GameCmdFile_Poll() {
         snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p %s", kDir);
         system(mkdir_cmd);
         s_dir_ready = true;
+        GameCmdFile_RegisterLink();   // a normally launched game reads commands too, and they reply through it
         const long old = ReadSeqFile(kSeqPath);   // a left-over command (a driven run's last «press Esc») must not reach this game
         if (old > 0 && WrittenBeforeUs(kSeqPath)) {
             s_last_seq = old;
@@ -74,19 +120,22 @@ void GameCmdFile_Poll() {
 
     fprintf(stderr, "[cmd] command %ld from %s: %.80s\n", seq, kDir, s_cmd_buf);
     char err[400] = {};
-    bool ok = LuaSystem::Get().Exec(s_cmd_buf, err, sizeof(err));
+    // The chunk runs inside a function so that what it returns reaches md.link_reply.
+    static char s_wrapped[(1 << 20) + 128];
+    snprintf(s_wrapped, sizeof(s_wrapped), "md.link_reply((function() %s\nend)())", s_cmd_buf);
+    s_reply[0] = '\0';
+    bool ok = LuaSystem::Get().Exec(s_wrapped, err, sizeof(err));
     s_last_seq = seq;
 
-    // Hand-formatted JSON (CLAUDE.md: no external JSON library) — fixed,
-    // known-shape 3-field object, no escaping needed beyond the error
-    // string (Lua error messages can contain quotes/newlines; replace them
-    // with spaces so the fixed-format JSON stays parseable without a real
-    // escaper).
-    for (char* p = err; *p; ++p) if (*p == '"' || *p == '\n') *p = ' ';
+    // Hand-formatted JSON (CLAUDE.md: no external JSON library): a fixed 4-field object.
+    static char s_err_json[2500];
+    static char s_value_json[2 * sizeof(s_reply)];
+    JsonEscape(err, s_err_json, sizeof(s_err_json));
+    JsonEscape(s_reply, s_value_json, sizeof(s_value_json));
 
     FILE* rf = fopen(kResultTmp, "wb");
     if (rf) {
-        fprintf(rf, "{\"seq\":%ld,\"ok\":%s,\"error\":\"%s\"}\n", seq, ok ? "true" : "false", err);
+        fprintf(rf, "{\"seq\":%ld,\"ok\":%s,\"error\":\"%s\",\"value\":\"%s\"}\n", seq, ok ? "true" : "false", s_err_json, s_value_json);
         fclose(rf);
         rename(kResultTmp, kResultPath);
     }
