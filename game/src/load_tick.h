@@ -4,6 +4,7 @@
 // Events are pumped, the close button and Esc quit at the next piece, input given during the load is dropped.
 #include <SDL3/SDL.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <monkey_dust/platform/input.h>
 #include <monkey_dust/platform/window.h>
@@ -12,33 +13,76 @@
 
 namespace md::load {
 
-// Weights = seconds of each piece in a warm load on the owner's class of laptop (logs of 01.01, coordinator report 8286095910).
-// A name that is not here does not move the bar. "first frame" is everything between the loop start and the first picture.
-struct Weight { const char* name; float s; };
-inline constexpr Weight kWeights[] = {
-    {"JobSystem::Init", 0.47f}, {"NavSystem::Init+StartWorker", 0.07f}, {"AnimationSoA::Init+LoadClips", 0.01f}, {"NpcRender::Init", 0.66f}, {"Light Init", 0.02f},
-    {"BiomeRegistry load", 0.52f}, {"TerrainAtlas_Load", 0.64f}, {"GraniteTerrainInit", 1.05f}, {"terrain chunks", 0.27f}, {"InitKenshiOverlay", 0.63f},
-    {"InitGroundBaked", 0.51f}, {"InitOverlayMask", 0.26f}, {"Init() total (props/water/sky/solid pipelines)", 2.30f}, {"first frame", 6.0f},
+// The bar follows the time line of the last start: every piece of work is a named mark ("name#k" for the k-th time a name is reached)
+// with the second it was reached, saved to ~/.cache/monkeydust/load_timeline_<renderer>.txt. The table below is for the first start only.
+struct Mark { char key[72]; float end_s; };
+inline constexpr int kMaxMarks = 768;
+inline Mark g_prev[kMaxMarks]; inline int g_nprev = 0;   // the last start
+inline Mark g_now[kMaxMarks];  inline int g_nnow = 0;    // this one
+struct First { const char* key; float end_s; };
+inline constexpr First kFirst[] = {
+    {"JobSystem::Init#1", 0.5f}, {"NpcRender::Init#1", 1.3f}, {"BiomeRegistry load#1", 1.9f}, {"TerrainAtlas_Load#1", 2.5f}, {"GraniteTerrainInit#1", 3.6f},
+    {"InitKenshiOverlay#1", 4.5f}, {"Init() total (props/water/sky/solid pipelines)#1", 7.5f}, {"game ready#1", 11.0f}, {"world#1", 17.0f},
 };
-inline constexpr int kCount = int(sizeof(kWeights) / sizeof(kWeights[0]));
+inline char g_file[512] = "";
 
 inline bool     g_active = false, g_quit_ok = false;
-inline bool     g_present = true;   // false once the game loop renders: the frame holds the window's image, a second present there hung the main thread
-inline uint64_t g_start = 0, g_last = 0, g_drawn = 0, g_worst = 0;
+inline bool     g_present = true;   // false once the game loop renders: then the frame itself draws the picture (Cover), a second present there hung the main thread
+inline uint64_t g_start = 0, g_last = 0, g_drawn = 0, g_worst = 0, g_logged = 0;
 inline float    g_p = 0.f;
 inline char     g_worst_at[64] = "", g_at[64] = "";
 inline int      g_stills = 0;
 
-inline void Advance(const char* name, float fraction) {   // the pieces before `name` are done, `fraction` of `name` is done
-    float before = 0.f, total = 0.f, own = -1.f;
-    for (int i = 0; i < kCount; ++i) {
-        if (own < 0.f && !strcmp(kWeights[i].name, name)) own = kWeights[i].s;
-        if (own < 0.f) before += kWeights[i].s;
-        total += kWeights[i].s;
+inline float Seconds() { return float((SDL_GetTicksNS() - g_start) / 1e9); }
+
+inline int FindPrev(const char* key) { for (int i = 0; i < g_nprev; ++i) if (!strcmp(g_prev[i].key, key)) return i; return -1; }
+
+inline void Raise(float p) { if (p > g_p) g_p = p < 0.99f ? p : 0.99f; }   // never back, never full before the world is shown
+
+// `fraction` of the piece `key` is done (1: the mark is reached).
+inline void Advance(const char* key, float fraction) {
+    const int i = FindPrev(key);
+    if (i < 0 || g_nprev < 1) return;
+    const float total = g_prev[g_nprev - 1].end_s, from = i > 0 ? g_prev[i - 1].end_s : 0.f;
+    if (total > 0.f) Raise((from + (g_prev[i].end_s - from) * fraction) / total);
+}
+
+inline void Reach(const char* name) {
+    if (g_nnow >= kMaxMarks) return;
+    int k = 1;
+    const size_t n = strlen(name);
+    for (int i = 0; i < g_nnow; ++i) if (!strncmp(g_now[i].key, name, n) && g_now[i].key[n] == '#') ++k;
+    snprintf(g_now[g_nnow].key, sizeof g_now[0].key, "%s#%d", name, k);
+    g_now[g_nnow].end_s = Seconds();
+    Advance(g_now[g_nnow].key, 1.f);
+    ++g_nnow;
+}
+
+inline void LoadTimeline() {
+    const char* home = getenv("HOME");
+    g_nprev = 0;
+    if (home) {
+        snprintf(g_file, sizeof g_file, "%s/.cache/monkeydust/load_timeline_%s.txt", home, getenv("MD_ONEPASS_FULL") ? "new" : "old");
+        if (FILE* f = fopen(g_file, "r")) {
+            while (g_nprev < kMaxMarks && fscanf(f, "%f\t%71[^\n]\n", &g_prev[g_nprev].end_s, g_prev[g_nprev].key) == 2) ++g_nprev;
+            fclose(f);
+        }
     }
-    if (own < 0.f) return;
-    const float p = (before + own * fraction) / total;
-    if (p > g_p) g_p = p < 0.99f ? p : 0.99f;   // never back, never full before the first picture
+    if (g_nprev == 0) for (const First& x : kFirst) { snprintf(g_prev[g_nprev].key, sizeof g_prev[0].key, "%s", x.key); g_prev[g_nprev++].end_s = x.end_s; }
+}
+
+inline void SaveTimeline() {
+    if (!g_file[0]) return;
+    if (FILE* f = fopen(g_file, "w")) {
+        for (int i = 0; i < g_nnow; ++i) fprintf(f, "%.3f\t%s\n", g_now[i].end_s, g_now[i].key);
+        fclose(f);
+    }
+}
+
+inline void LogBar(uint64_t now) {
+    if (now - g_logged < 100000000ull) return;
+    g_logged = now;
+    fprintf(stderr, "[load] t=%.3f p=%.3f\n", now / 1e9, g_p);
 }
 
 inline void Pump(const char* at) {
@@ -60,7 +104,7 @@ inline void Pump(const char* at) {
     SplashScreen& sp = SplashScreen::Get();
     sp.SetProgress(g_p);
     sp.Present();
-    fprintf(stderr, "[load] t=%.3f p=%.3f\n", now / 1e9, g_p);
+    LogBar(now);
     static const bool stills = getenv("MD_LOAD_STILLS") != nullptr;   // 4 pictures of the screen as drawn, for a look at the load
     if (stills && g_stills < 4 && now - g_start > (1ull + 3ull * g_stills) * 1000000000ull) {
         char path[64]; snprintf(path, sizeof path, "temp_/load_still_%d.png", ++g_stills);
@@ -68,11 +112,39 @@ inline void Pump(const char* at) {
     }
 }
 
-inline void OnStep(const char* at) { Advance(at, 1.f); Pump(at); }
-inline void OnPart(const char* at, int done, int total) { if (total > 0) Advance(at, float(done) / float(total)); Pump(at); }
+inline void OnStep(const char* at) { if (!g_active || !SDL_IsMainThread()) return; Reach(at); Pump(at); }
+inline void OnPart(const char* at, int done, int total) {
+    if (!g_active || !SDL_IsMainThread()) return;
+    char key[72]; snprintf(key, sizeof key, "%s#1", at);
+    if (total > 0) Advance(key, float(done) / float(total));
+    if (done == total) Reach(at); 
+    Pump(at);
+}
+
+// The frame of the last phase: the picture over the whole window, in the frame's own command buffer (one present a frame).
+inline void OnCover(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* window, unsigned w, unsigned h) {
+    Pump("frame");
+    SplashScreen& sp = SplashScreen::Get();
+    sp.SetProgress(g_p);
+    sp.Draw(cmd, window, w, h);
+    LogBar(SDL_GetTicksNS());
+}
 
 // `quit_ok`: the interactive start; a scenario run keeps the screen but not the quit.
-inline void Begin(bool quit_ok) { g_active = true; g_quit_ok = quit_ok; g_start = g_last = SDL_GetTicksNS(); g_hook = &OnStep; g_part_hook = &OnPart; }
+inline void Begin(bool quit_ok) {
+    g_active = true; g_quit_ok = quit_ok; g_start = g_last = SDL_GetTicksNS(); g_hook = &OnStep; g_part_hook = &OnPart;
+    LoadTimeline();
+}
+
+// The game loop takes over: from here every frame draws the picture itself until the renderer says the world is ready.
+inline void BeginLoop() {
+    if (!g_active) return;
+    Reach("game ready");
+    g_present = false;
+    g_world_ready = false;
+    g_loading = true;
+    g_cover_hook = &OnCover;
+}
 
 // Keys, clicks and the wheel given during the load must do nothing later.
 inline void DropInput() {
@@ -84,12 +156,16 @@ inline void DropInput() {
     _sdl3_input::s_scroll_accum = 0.f;
 }
 
-// After the first frame of the game loop: the first picture is on its way, the bar is full, the screen goes.
+// The world is ready (or a minute has passed in the loop): the next frame shows it.
 inline void End() {
     if (!g_active) return;
+    Reach("world");
     Pump("first picture");
+    SaveTimeline();
     DropInput();
     g_active = false;
+    g_loading = false;
+    g_cover_hook = nullptr;
     g_hook = nullptr;
     g_part_hook = nullptr;
     SplashScreen::Get().Shutdown();

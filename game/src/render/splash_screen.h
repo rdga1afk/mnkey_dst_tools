@@ -22,6 +22,8 @@ public:
     void Init(md::GpuDeviceHandle dev);
     void SetProgress(float frac01);
     void Present();
+    // The same picture into a window image the caller already holds (no acquire, no present).
+    void Draw(md::GpuCommandBufferHandle cmd, SDL_GPUTexture* target, uint32_t w, uint32_t h) { if (ready_) DrawInto(cmd, target, w, h); }
     // Renders the same frame into an offscreen target of w x h and writes it as a PNG (gate / debugging); seed != 0 fixes the picture and the tip (the rule is the exe's, only the generator state is chosen). False without an install or on a GPU error.
     bool SaveFrame(const char* png_path, int w, int h, uint32_t seed);
     void Shutdown();

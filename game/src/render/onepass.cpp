@@ -316,7 +316,8 @@ void UpdateTiles(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const md::Terrai
     g_extra_mtex = 0.0;
     if (g_job.active) g_slot[g_job.cls][g_job.layer].frame = g_tile_frame;   // the layer being filled is not to be taken
     // bake budget in million texels a frame (all mips), 0 = bake everything wanted at once
-    static const float budget = getenv("MD_ONEPASS_BUDGET") ? (float)atof(getenv("MD_ONEPASS_BUDGET")) * 1e6f : 0.f;
+    static const float budget_set = getenv("MD_ONEPASS_BUDGET") ? (float)atof(getenv("MD_ONEPASS_BUDGET")) * 1e6f : 0.f;
+    const float budget = budget_set * (md::load::g_loading ? 8.f : 1.f);   // behind the loading picture nobody waits for a smooth frame
     static const unsigned stop_after = getenv("MD_ONEPASS_NOBAKE_AFTER") ? (unsigned)atoi(getenv("MD_ONEPASS_NOBAKE_AFTER")) : 0u;   // measurement: the draw cost without the bake
     struct Want { float pri; int node, group, cls; };
     static Want want_list[md::TerrainLodTree::kMaxNodes];
@@ -1373,6 +1374,13 @@ void RenderFrame(const MdCamera& cam, float aspect, const NpcHook* npcs, float n
         g.cpu_ms = 0.0;
     }
 
+    if (md::load::g_loading) {   // the loading picture is the frame's only window output until the world is whole
+        int left = 0;
+        for (int i = 0; i < nodes; ++i) left += g_node_tile[i].live;
+        md::load::g_world_ready = g.install_state != 0 && nodes > 0 && (g.install_state != 1 || left == 0) && (!SkyInstall() || SkyPanorama::Get().Ready());
+        if (nodes > 0 && g.install_state == 1) md::load::Part("tiles", nodes - left, nodes);
+        md::load::Cover(cmd, sc, w, h);
+    }
 #ifdef MONKEY_DUST_EDITOR
     char path[256];
     if (EditorScreenshot_ConsumePending(path, sizeof(path))) {

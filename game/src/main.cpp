@@ -106,9 +106,9 @@ int main(int argc, char** argv)
     md::exitlog::Install();
     const char* exit_reason = "quit event";   // the loop condition; Esc names itself below
     long frames = 0;
-    md::load::Step("game ready");
     md::load::DropInput();
-    md::load::g_present = false;   // from here the renderer owns the window; the picture drawn last stays until the first frame
+    md::load::BeginLoop();
+    const uint64_t load_loop_t0 = SDL_GetTicksNS();
     while (!input_should_quit())
     {
         // Software frame cap — prevents GPU/CPU spinning even if vsync is delayed.
@@ -136,6 +136,7 @@ int main(int argc, char** argv)
                 if (((_ev.type >= SDL_EVENT_KEY_DOWN && _ev.type <= SDL_EVENT_MOUSE_WHEEL) && !(_ev.type == SDL_EVENT_MOUSE_MOTION && _ev.motion.xrel == 0.f && _ev.motion.yrel == 0.f)) || _ev.type == SDL_EVENT_TEXT_INPUT) window_note_activity();   // keys, mouse motion / buttons / wheel
             }
         }
+        if (md::load::g_loading && !input_key_pressed(KEY_ESCAPE)) md::load::DropInput();   // a key or click during the load does nothing; Esc still quits
         if (camera.pos.x != cap_prev_pos.x || camera.pos.y != cap_prev_pos.y || camera.pos.z != cap_prev_pos.z || camera.target.x != cap_prev_target.x || camera.target.y != cap_prev_target.y || camera.target.z != cap_prev_target.z) {
             window_note_activity(); cap_prev_pos = camera.pos; cap_prev_target = camera.target;   // camera moved (input, script, follow)
         }
@@ -324,7 +325,7 @@ int main(int argc, char** argv)
         RenderDocHook_EndFrame();
         FS_END("RenderTotal");
         md::exitlog::Frame(++frames);
-        if (frames == 1) md::load::End();
+        if (md::load::g_loading && (md::load::g_world_ready || SDL_GetTicksNS() - load_loop_t0 > 60000000000ull)) md::load::End();
         if (fps_log) {
             const double t = (double)SDL_GetTicksNS() * 1e-9;
             if (fps_t0 == 0) { fps_t0 = fps_last = t; }
