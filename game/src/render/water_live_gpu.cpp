@@ -1,7 +1,8 @@
-#include <monkey_dust/render/kenshi_water.h>
 #include "water_live_gpu.h"
+#include "water_live_inputs.h"
 #include <monkey_dust/platform/md_log.h>
 #include <monkey_dust/render/kenshi_sky.h>
+#include <monkey_dust/render/gpu_sampler_texture.h>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -9,11 +10,12 @@
 namespace md {
 namespace {
 
-// Neutral inputs (the engine has none of these yet; the values are the ones of the oracle harness tests/hlsl_runtime/water_fs_rt.cpp where it uses constants):
-// s2 turbulence, s3 depth (0 = ground at farClip: deep water), s5 rain (rainAmount is 0), s6 reflection (grey), s7 scum, s8 scum normal, s9/s10 irradiance / specularity cubes, s11 blend map (zero: blend 1).
+// Constant inputs: s2 = the material's flat.dds (128, 128, 255 everywhere), s7 / s8 = nothing.dds (zero everywhere), s3 depth (0 = ground at farClip: deep water),
+// s5 rain (rainAmount is 0), s6 reflection (grey: DEVIATION, no water reflection), s11 blend map (zero: blend 1). s9 / s10 are the material's cube maps (grey if they do not load).
+// Past 4000 units the original draws waterDistant; with these textures the near program gives the same there (alpha 1, no scum, flow turned by 0.6 * 0.004), so it stays the only one.
 const float kNeutral[12][4] = {
-    { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f, 1.f }, { 0.40f, 0.60f, 0.f, 1.f }, { 0.f, 0.f, 0.f, 1.f }, { 0.56f, 0.62f, 0.47f, 1.f }, { 0.55f, 0.45f, 0.65f, 0.35f },
-    { 0.65f, 0.65f, 0.65f, 1.f }, { 0.30f, 0.45f, 0.20f, 0.60f }, { 0.52f, 0.70f, 0.48f, 0.80f }, { 0.30f, 0.34f, 0.40f, 0.8f }, { 0.25f, 0.30f, 0.45f, 0.6f }, { 0.f, 0.f, 0.f, 0.f } };
+    { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f, 1.f }, { 128.f / 255.f, 128.f / 255.f, 1.f, 1.f }, { 0.f, 0.f, 0.f, 1.f }, { 0.56f, 0.62f, 0.47f, 1.f }, { 0.55f, 0.45f, 0.65f, 0.35f },
+    { 0.65f, 0.65f, 0.65f, 1.f }, { 0.f, 0.f, 0.f, 0.f }, { 0.f, 0.f, 0.f, 0.f }, { 0.30f, 0.34f, 0.40f, 0.8f }, { 0.25f, 0.30f, 0.45f, 0.6f }, { 0.f, 0.f, 0.f, 0.f } };
 
 SDL_GPUTexture* NeutralTex(SDL_GPUDevice* dev, bool cube, const float* rgba) {
     const int layers = cube ? 6 : 1;
@@ -80,7 +82,7 @@ void WaterLivePass::BuildDepthMap(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sce
         ti.width = w; ti.height = h; ti.layer_count_or_depth = 1; ti.num_levels = 1; dtex_ = SDL_CreateGPUTexture(dev_, &ti); dw_ = w; dh_ = h;
         if (!dtex_) { MD_LOG(MD_LOG_WARNING, "water live: depth map texture: %s", SDL_GetError()); return; }
     }
-    std::vector<unsigned char> ub(dsz_, 0); const float cf[4] = { cam[0], cam[1], cam[2], FarClipUnits() };
+    std::vector<unsigned char> ub(dsz_, 0); const float cf[4] = { cam[0], cam[1], cam[2], FarClipUnits() / 10.f };   // metres: the quotient is a fraction of farClip (units)
     float inv_vp[16]; if (!Invert4(vp, inv_vp)) return;
     SetNamed(dmem_, ub, "invVP", inv_vp, 16); SetNamed(dmem_, ub, "camFar", cf, 4);
     SDL_GPUColorTargetInfo ci = {}; ci.texture = dtex_; ci.load_op = SDL_GPU_LOADOP_DONT_CARE; ci.store_op = SDL_GPU_STOREOP_STORE;
@@ -133,6 +135,8 @@ bool WaterLivePass::Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string&
     for (const auto& u : sh_.fmem) if (u.offset + 16 > fsz) fsz = u.offset + 16;
     vub_.assign(vsz, 0); fub_.assign(fsz, 0);
     for (int i = 0; i < 12; ++i) if (!neutral_[i]) return false;
+    if (!irradiance_.InitFromDDSCube((kd + "/data/materials/mp_irradiance.dds").c_str()) || !specular_.InitFromDDSCube((kd + "/data/materials/mp_specuwatery.dds").c_str()))
+        MD_LOG(MD_LOG_WARNING, "water live: cube maps not loaded, s9 / s10 stay grey");
     if (!InitDepthMap()) MD_LOG(MD_LOG_WARNING, "water live: depth map not available, s3 stays the neutral 0 (deep water everywhere)");
     MD_LOG(MD_LOG_INFO, "water live: original waterVP / waterFP(BLEND) ready (vertex %zu words, fragment %zu words)", sh_.vs.spv.size(), sh_.fs.spv.size());
     return true;
@@ -141,21 +145,14 @@ bool WaterLivePass::Init(SDL_GPUDevice* dev, SDL_Window* win, const std::string&
 void WaterLivePass::Draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const WaterLiveFrame& f) {
     if (!pipe_) return;
     std::fill(vub_.begin(), vub_.end(), 0); std::fill(fub_.begin(), fub_.end(), 0);
-    // pWorldMatrix = T(cam.x, water_y, cam.z) * S(half, 1, half) (glm column-major memory); the object-space camera is then (0, (cam.y-water_y), 0) / scale on x,z
-    const float h = f.half_size;
-    const float world[16] = { h, 0, 0, 0,  0, 1, 0, 0,  0, 0, h, 0,  f.cam[0], f.water_y, f.cam[2], 1 };
-    const float inv[16]   = { 1.f / h, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1.f / h, 0,  -f.cam[0] / h, -f.water_y, -f.cam[2] / h, 1 };
-    float wvp[16];   // vp * world, column-major
-    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) { float s = 0.f; for (int k = 0; k < 4; ++k) s += f.vp[k * 4 + r] * world[c * 4 + k]; wvp[c * 4 + r] = s; }
-    const float cam_obj[4] = { 0.f, f.cam[1] - f.water_y, 0.f, 1.f };   // camera in object space: x,z are 0 because the plane is centred on the camera
-    const float scale[4] = { 0.004f, 0.004f, 0.f, 0.f };                 // material water: scale 0.004 (the translated port uses the same)
-    const float bounds[4] = { 0.f, 0.f, md::WaterMapSpanMetres(), md::WaterMapSpanMetres() };   // flowmap / watercolourmap cover the whole world: the exe mapBounds (-147456 .. 147456 units) in our corner-origin metres ([KSDP])
-    const float off[3] = { f.abs_x, 0.f, f.abs_z }, fog0[4] = { 0.f, 0.f, 0.f, 0.f };
-    SetNamed(sh_.vmem, vub_, "scale", scale, 4); SetNamed(sh_.vmem, vub_, "mapBounds", bounds, 4); SetNamed(sh_.vmem, vub_, "pCameraPos", cam_obj, 4); SetNamed(sh_.vmem, vub_, "pFogParams", fog0, 4);
-    SetNamed(sh_.vmem, vub_, "worldOffset", off, 3); SetNamed(sh_.vmem, vub_, "sunDirection", f.to_sun, 3);
-    SetNamed(sh_.vmem, vub_, "pWorldMatrix", world, 16); SetNamed(sh_.vmem, vub_, "pInverseWorldMatrix", inv, 16); SetNamed(sh_.vmem, vub_, "pWorldViewProj", wvp, 16);
+    const WaterInputs in = BuildWaterInputs(f.vp, f.cam, f.abs_x, f.abs_z, f.water_y, f.half_size, FarClipUnits());
+    const float fog0[4] = { 0.f, 0.f, 0.f, 0.f };
+    SetNamed(sh_.vmem, vub_, "md_half", &in.quad_half, 1);
+    SetNamed(sh_.vmem, vub_, "scale", in.scale, 4); SetNamed(sh_.vmem, vub_, "mapBounds", in.bounds, 4); SetNamed(sh_.vmem, vub_, "pCameraPos", in.cam_obj, 4); SetNamed(sh_.vmem, vub_, "pFogParams", fog0, 4);
+    SetNamed(sh_.vmem, vub_, "worldOffset", in.offset, 3); SetNamed(sh_.vmem, vub_, "sunDirection", f.to_sun, 3);
+    SetNamed(sh_.vmem, vub_, "pWorldMatrix", in.world, 16); SetNamed(sh_.vmem, vub_, "pInverseWorldMatrix", in.inv_world, 16); SetNamed(sh_.vmem, vub_, "pWorldViewProj", in.wvp, 16);
     const float sunc[4] = { f.sun_colour[0], f.sun_colour[1], f.sun_colour[2], 1.f }, ambp[4] = { 0.f, 0.f, 0.f, 1.f }, env[4] = { f.ambient[0], f.ambient[1], f.ambient[2], 1.f };
-    const float far_clip = FarClipUnits(), inv_strength = 1.f, inv_opacity = 0.01f, dist[2] = { 120.f, 0.01f }, gloss = 0.9f, glow = 0.f, rain = 0.f, blend_ch = 4.f, fogf[4] = { 40000.f, 0.f, 0.f, 0.f };
+    const float far_clip = in.far_clip, inv_strength = 1.f, inv_opacity = 0.01f, dist[2] = { 120.f, 0.01f }, gloss = 0.9f, glow = 0.f, rain = 0.f, blend_ch = 4.f, fogf[4] = { 40000.f, 0.f, 0.f, 0.f };
     SetNamed(sh_.fmem, fub_, "sunColour", sunc, 4); SetNamed(sh_.fmem, fub_, "GROUND_Colour", f.ambient, 3); SetNamed(sh_.fmem, fub_, "ambientParams", ambp, 4); SetNamed(sh_.fmem, fub_, "sunDirection", f.to_sun, 3);
     SetNamed(sh_.fmem, fub_, "envColour__w", env, 4); SetNamed(sh_.fmem, fub_, "FOG_FAR", fogf, 4); SetNamed(sh_.fmem, fub_, "farClip", &far_clip, 1); SetNamed(sh_.fmem, fub_, "invStrength", &inv_strength, 1);
     SetNamed(sh_.fmem, fub_, "invOpacity", &inv_opacity, 1); SetNamed(sh_.fmem, fub_, "distortion", dist, 2); SetNamed(sh_.fmem, fub_, "gloss__w", &gloss, 1); SetNamed(sh_.fmem, fub_, "glow", &glow, 1);
@@ -167,6 +164,7 @@ void WaterLivePass::Draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const
     if (dvalid_) tb[3] = { dtex_, nsmp_ };
     static bool dlogged = false; if (!dlogged) { dlogged = true; MD_LOG(MD_LOG_INFO, "water live: Draw binds s3 = %s", dvalid_ ? "the depth map" : "the neutral texture (depth map not built this frame)"); }
     tb[0] = { f.colour, f.colour_smp }; tb[1] = { f.flow, f.flow_smp }; tb[4] = { f.normal, f.normal_smp };
+    if (irradiance_.SDLTexture() && specular_.SDLTexture()) { tb[9] = { irradiance_.SDLTexture(), irradiance_.SDLSampler() }; tb[10] = { specular_.SDLTexture(), specular_.SDLSampler() }; }
     SDL_BindGPUGraphicsPipeline(rp, pipe_);
     SDL_GPUBufferBinding vbb = { vb_, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vbb, 1);
     SDL_PushGPUVertexUniformData(cmd, 0, vub_.data(), (Uint32)vub_.size());
@@ -177,6 +175,7 @@ void WaterLivePass::Draw(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const
 
 void WaterLivePass::Shutdown() {
     if (!dev_) return;
+    irradiance_.Shutdown(); specular_.Shutdown();
     for (auto& t : neutral_) if (t) { SDL_ReleaseGPUTexture(dev_, t); t = nullptr; }
     if (smp_) { SDL_ReleaseGPUSampler(dev_, smp_); smp_ = nullptr; }
     if (nsmp_) { SDL_ReleaseGPUSampler(dev_, nsmp_); nsmp_ = nullptr; }

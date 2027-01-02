@@ -3,6 +3,7 @@
 // (compiled by CompileWaterLive) instead of shaders/water_kenshi.frag. Inputs the engine does not have yet are bound as neutral 1x1 textures / zeros (listed in water_live_gpu.cpp);
 // no GPU check has been done on this code (written on CPU, 11.11): the night job compares its frame with the translated path.
 #include "water_live_pass.h"
+#include <monkey_dust/render/gpu_sampler_texture.h>
 #include <SDL3/SDL_gpu.h>
 
 namespace md {
@@ -41,6 +42,7 @@ private:
     SDL_GPUGraphicsPipeline* pipe_ = nullptr;
     SDL_GPUBuffer* vb_ = nullptr;
     SDL_GPUTexture* neutral_[12] = {}; SDL_GPUSampler* smp_ = nullptr;
+    GpuTexture irradiance_, specular_;
     std::vector<unsigned char> vub_, fub_;
 };
 

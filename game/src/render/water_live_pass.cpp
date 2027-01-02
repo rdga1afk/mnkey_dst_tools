@@ -12,10 +12,12 @@ const char* kVertGlue = R"(#define waterVP waterVP_orig
 uniform float4 scale, mapBounds, pCameraPos, pFogParams;
 uniform float3 worldOffset, sunDirection;
 uniform float4x4 pWorldMatrix, pInverseWorldMatrix, pWorldViewProj;
+uniform float md_half;   // half-size of the plane in object units
 struct VOut { float4 pos : SV_Position; float4 tex : TEXCOORD0; float4 ref : TEXCOORD1; float3 sun : TEXCOORD2; float3 cam : TEXCOORD3; float4 map : TEXCOORD4; float2 spd : TEXCOORD5; };
 VOut main(float4 vertex : TEXCOORD6, float4 normal : TEXCOORD7)
 {
     VOut o;
+    vertex.xz *= md_half;
     waterVP_orig(vertex, normal, o.pos, o.tex, o.ref, o.sun, o.cam, o.map, o.spd, scale, mapBounds, pCameraPos, pFogParams, worldOffset, sunDirection, pWorldMatrix, pInverseWorldMatrix, pWorldViewProj);
     return o;
 }
